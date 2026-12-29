@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>S&amp;M Coworking — Operations &amp; CRM</title>
+
+  <!-- Fonts: Archivo (Editorial Headings/Numbers) + Cairo (Clean Arabic UI) + Amiri (Legal Contract PDF) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Archivo:wght@400;500;600;700;800&family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="styles.css" />
+
+  <!-- Three.js for 3D Floorplan + html2pdf.js for Ready-to-Print Arabic PDF Contracts -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" defer></script>
+</head>
+<body>
+  <!-- Slim Full-Width Top Navigation Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">S&amp;M</div>
+        <span class="brand-sub" data-i18n="brandSub">COWORKING</span>
+      </div>
+
+      <nav class="nav-tabs" id="mainNav">
+        <button class="nav-tab active" data-tab="overview" data-i18n="tabOverview">Overview</button>
+        <button class="nav-tab" data-tab="live" data-i18n="tabLive">Live &amp; Activity</button>
+        <button class="nav-tab" data-tab="crm" data-i18n="tabCrm">Sales / CRM</button>
+        <button class="nav-tab" data-tab="calendar" data-i18n="tabCalendar">Calendar</button>
+        <button class="nav-tab" data-tab="accounting" data-i18n="tabAccounting">Accounting</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="staff-pill" title="Current Staff Name">
+          <span class="tiny-label" data-i18n="staffLabel">STAFF</span>
+          <input type="text" id="globalStaffName" class="staff-input" placeholder="Your name..." data-i18n-placeholder="staffPlaceholder" />
+        </div>
+
+        <button class="sync-badge" id="syncBtn" title="Sync status">
+          <span class="sync-dot" id="syncDot"></span>
+          <span id="syncText">Synced</span>
+        </button>
+
+        <div class="notif-wrap">
+          <button class="icon-btn" id="notifBtn" title="Reminders &amp; Notifications">
+            🔔 <span class="notif-count hidden" id="notifCount">0</span>
+          </button>
+          <div class="notif-dropdown hidden" id="notifDropdown">
+            <div class="notif-header">
+              <span class="tiny-label" data-i18n="notificationsTitle">REMINDERS &amp; ALERTS</span>
+              <button class="link-btn" id="addReminderBtn" data-i18n="addReminder">+ Add Reminder</button>
+            </div>
+            <div id="notifList" class="notif-list"></div>
+          </div>
+        </div>
+
+        <button class="icon-btn" id="quickJumpBtn" title="Quick Search (Ctrl+K)">⌘K</button>
+        <button class="icon-btn" id="langToggleBtn" title="Switch Language">AR</button>
+        <button class="icon-btn" id="settingsBtn" title="Connection Settings">⚙</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Centred Editorial Container -->
+  <main class="container">
+
+    <!-- ==================== TAB 1: OVERVIEW ==================== -->
+    <section class="tab-panel active" id="tab-overview">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" data-i18n="overviewTitle">Overview</h1>
+          <p class="page-subtitle" data-i18n="overviewSub">Live pulse of customers, revenue, funnel progress, and daily shift logs.</p>
+        </div>
+        <div class="page-controls">
+          <div class="period-chips" id="overviewPeriods">
+            <button class="period-chip active" data-period="today" data-i18n="periodToday">Today</button>
+            <button class="period-chip" data-period="yesterday" data-i18n="periodYesterday">Yesterday</button>
+            <button class="period-chip" data-period="week" data-i18n="periodWeek">This Week</button>
+            <button class="period-chip" data-period="month" data-i18n="periodMonth">This Month</button>
+            <button class="period-chip" data-period="custom" data-i18n="periodCustom">Custom</button>
+          </div>
+          <div class="custom-range hidden" id="overviewCustomRange">
+            <input type="date" id="ovFromDate" />
+            <span>→</span>
+            <input type="date" id="ovToDate" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Day Shift Status Strip (Start Day / End Day + Edit Older Days) -->
+      <div class="shift-bar">
+        <div class="shift-info">
+          <span class="tiny-label" data-i18n="shiftStatusLabel">OPERATING DAY</span>
+          <div class="shift-row">
+            <input type="date" id="shiftDatePicker" class="inline-date" />
+            <span id="shiftStatusText" class="status-chip chip-amber">Not Started</span>
+            <span id="shiftTimesText" class="muted-text"></span>
+          </div>
+        </div>
+        <div class="shift-actions">
+          <button class="btn btn-primary" id="startDayBtn" data-i18n="startDayBtn">Start Day</button>
+          <button class="btn btn-outline" id="editDayBtn" data-i18n="editDayBtn">Edit Day Log</button>
+          <button class="btn btn-success-soft" id="endDayBtn" data-i18n="endDayBtn">End Day &amp; Count Drawer</button>
+        </div>
+      </div>
+
+      <div class="hairline"></div>
+
+      <!-- Editorial KPI Story -->
+      <div class="kpi-grid fade-seq">
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="kpiRevenue">TOTAL REVENUE</span>
+          <div class="giant-num" data-countup="ovRevenue">0</div>
+          <span class="kpi-unit">EGP</span>
+          <p class="kpi-note" id="ovRevenueSplit">—</p>
+        </div>
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="kpiCustomers">CUSTOMERS SERVED</span>
+          <div class="kpi-num" data-countup="ovCustomers">0</div>
+          <p class="kpi-note" id="ovActiveNow">—</p>
+        </div>
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="kpiNetCash">NET DRAWER &amp; WALLETS</span>
+          <div class="kpi-num" data-countup="ovNet">0</div>
+          <span class="kpi-unit">EGP</span>
+          <p class="kpi-note" id="ovExpensesNote">—</p>
+        </div>
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="kpiConversion">CRM WIN RATE</span>
+          <div class="kpi-num" data-countup="ovWinRate">0</div>
+          <span class="kpi-unit">%</span>
+          <p class="kpi-note" id="ovCrmNote">—</p>
+        </div>
+      </div>
+
+      <div class="hairline"></div>
+
+      <!-- Funnel Dots on a Line -->
+      <div class="section-block fade-seq">
+        <div class="section-head">
+          <span class="tiny-label" data-i18n="funnelTitle">HOW FAR A LEAD TRAVELS</span>
+        </div>
+        <div class="funnel-line-wrap" id="overviewFunnel"></div>
+      </div>
+
+      <div class="hairline"></div>
+
+      <!-- Breakdown & Activity -->
+      <div class="two-col-editorial fade-seq">
+        <div>
+          <span class="tiny-label" data-i18n="spaceBreakdownLabel">REVENUE BY SPACE &amp; CAFETERIA</span>
+          <div id="ovSpaceBreakdown" class="clean-list"></div>
+        </div>
+        <div>
+          <span class="tiny-label" data-i18n="recentActivityLabel">RECENT ACTIVITY &amp; DAY LOGS</span>
+          <div id="ovRecentActivity" class="clean-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: LIVE & ACTIVITY ==================== -->
+    <section class="tab-panel" id="tab-live">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" data-i18n="liveTitle">Live &amp; Activity</h1>
+          <p class="page-subtitle" data-i18n="liveSub">Check clients in on the 3D space map, search active tabs, and close out sessions.</p>
+        </div>
+        <div class="page-controls">
+          <div class="smart-search-wrap">
+            <input type="text" id="liveSearchInput" class="search-input" placeholder="Search phone, last 4 digits, or name..." data-i18n-placeholder="liveSearchPlaceholder" />
+            <div class="search-results hidden" id="liveSearchResults"></div>
+          </div>
+          <button class="btn btn-primary" id="newCheckInBtn" data-i18n="newClientCheckIn">+ New Check-In</button>
+        </div>
+      </div>
+
+      <div class="live-layout">
+        <!-- 3D Map Column -->
+        <div class="map-column">
+          <div class="map-toolbar">
+            <div class="map-legend">
+              <span class="legend-item"><i class="dot dot-free"></i> <span data-i18n="legendFree">Free</span></span>
+              <span class="legend-item"><i class="dot dot-busy"></i> <span data-i18n="legendBusy">Occupied</span></span>
+              <span class="legend-item"><i class="dot dot-auditorium"></i> <span data-i18n="legendAuditorium">Auditorium Mode</span></span>
+            </div>
+            <div class="map-quick-spaces">
+              <button class="chip-btn" data-quick-space="COMMON" data-i18n="spaceCommon">Common (24)</button>
+              <button class="chip-btn" data-quick-space="UPSTAIRS_STUDY" data-i18n="spaceUpstairs">Upstairs Study</button>
+              <button class="chip-btn" data-quick-space="MEETING_ROOM" data-i18n="spaceMeeting">Meeting Room</button>
+              <button class="chip-btn" data-quick-space="CLASSROOM" data-i18n="spaceClassroom">Classroom</button>
+              <button class="chip-btn" data-quick-space="AUDITORIUM" data-i18n="spaceAuditorium">Auditorium</button>
+            </div>
+          </div>
+          <div id="map3dContainer" class="map-3d-box"></div>
+          <div class="map-hint" data-i18n="mapHint">Drag to rotate • Scroll to zoom • Click any seat or room to check in or close a tab</div>
+        </div>
+
+        <!-- Active Tabs Queue Column -->
+        <div class="active-column">
+          <div class="section-head">
+            <span class="tiny-label" data-i18n="activeSessionsLabel">ACTIVE TABS NOW</span>
+            <span class="status-chip chip-green" id="activeCountBadge">0 Active</span>
+          </div>
+          <div id="activeSessionsList" class="active-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: SALES / CRM ==================== -->
+    <section class="tab-panel" id="tab-crm">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" data-i18n="crmTitle">Sales &amp; CRM</h1>
+          <p class="page-subtitle" data-i18n="crmSub">Track prospects, follow-up stages, won/lost reasons, and generate Virtual Office contracts.</p>
+        </div>
+        <div class="page-controls">
+          <button class="btn btn-outline" id="openVirtualOfficeBtn" data-i18n="virtualOfficeBtn">📄 Virtual Office Contract</button>
+          <button class="btn btn-primary" id="newLeadBtn" data-i18n="newLeadBtn">+ New Lead</button>
+        </div>
+      </div>
+
+      <!-- CRM Sub-sections -->
+      <div class="crm-filters">
+        <div class="period-chips" id="crmStageTabs">
+          <button class="period-chip active" data-stage="ONGOING" data-i18n="stageOngoing">Ongoing Convos</button>
+          <button class="period-chip" data-stage="WON" data-i18n="stageWon">Won Clients</button>
+          <button class="period-chip" data-stage="LOST" data-i18n="stageLost">Lost Clients</button>
+          <button class="period-chip" data-stage="CONTRACTS" data-i18n="stageContracts">Virtual Office Contracts</button>
+        </div>
+        <input type="text" id="crmSearchInput" class="search-input slim" placeholder="Filter leads..." data-i18n-placeholder="crmSearchPlaceholder" />
+      </div>
+
+      <div id="crmContentArea" class="crm-two-pane">
+        <div class="crm-list-pane" id="crmListPane"></div>
+        <div class="crm-detail-pane" id="crmDetailPane">
+          <div class="empty-state" data-i18n="selectLeadHint">Select a lead on the left to log follow-ups, call/WhatsApp, or update stage.</div>
+        </div>
+      </div>
+
+      <div id="crmContractsArea" class="hidden"></div>
+    </section>
+
+    <!-- ==================== TAB 4: CALENDAR / RESERVATIONS ==================== -->
+    <section class="tab-panel" id="tab-calendar">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" data-i18n="calendarTitle">Calendar &amp; Bookings</h1>
+          <p class="page-subtitle" data-i18n="calendarSub">Pre-book Meeting Room, Classroom, or Auditorium synced directly with Google Calendar.</p>
+        </div>
+        <div class="page-controls">
+          <button class="btn btn-primary" id="newBookingBtn" data-i18n="newBookingBtn">+ New Reservation</button>
+        </div>
+      </div>
+
+      <div class="calendar-layout">
+        <div class="cal-month-panel">
+          <div class="cal-nav">
+            <button class="icon-btn" id="calPrevMonth">‹</button>
+            <h3 id="calMonthLabel"></h3>
+            <button class="icon-btn" id="calNextMonth">›</button>
+          </div>
+          <div class="cal-grid" id="calMonthGrid"></div>
+        </div>
+
+        <div class="cal-upcoming-panel">
+          <span class="tiny-label" data-i18n="upcomingBookingsLabel">UPCOMING RESERVATIONS</span>
+          <div id="upcomingBookingsList" class="clean-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: ACCOUNTING ==================== -->
+    <section class="tab-panel" id="tab-accounting">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" data-i18n="accountingTitle">Accounting &amp; Drawer</h1>
+          <p class="page-subtitle" data-i18n="accountingSub">Live balances across Cash Drawer, InstaPay, and Vodafone Cash plus all manual In &amp; Out logs.</p>
+        </div>
+        <div class="page-controls">
+          <button class="btn btn-success-soft" id="newTxInBtn" data-i18n="newTxInBtn">+ Money In</button>
+          <button class="btn btn-primary" id="newTxOutBtn" data-i18n="newTxOutBtn">- Money Out</button>
+        </div>
+      </div>
+
+      <!-- 3 Separate Wallet Balances + Combined Total -->
+      <div class="kpi-grid">
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="balCash">CASH DRAWER</span>
+          <div class="kpi-num" id="balCash">0</div>
+          <span class="kpi-unit">EGP</span>
+        </div>
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="balInstapay">INSTAPAY</span>
+          <div class="kpi-num" id="balInstapay">0</div>
+          <span class="kpi-unit">EGP</span>
+        </div>
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="balVodafone">VODAFONE CASH</span>
+          <div class="kpi-num" id="balVodafone">0</div>
+          <span class="kpi-unit">EGP</span>
+        </div>
+        <div class="kpi-block">
+          <span class="tiny-label" data-i18n="balTotal">COMBINED TOTAL</span>
+          <div class="kpi-num" id="balTotal">0</div>
+          <span class="kpi-unit">EGP</span>
+        </div>
+      </div>
+
+      <div class="hairline"></div>
+
+      <div class="acc-filters">
+        <div class="period-chips" id="accTypeFilter">
+          <button class="period-chip active" data-type="ALL" data-i18n="filterAll">All</button>
+          <button class="period-chip" data-type="IN" data-i18n="filterIn">In</button>
+          <button class="period-chip" data-type="OUT" data-i18n="filterOut">Out</button>
+        </div>
+        <div class="acc-right-filters">
+          <select id="accMethodFilter" class="select-slim">
+            <option value="ALL" data-i18n="allMethods">All Methods</option>
+            <option value="CASH">Cash</option>
+            <option value="INSTAPAY">InstaPay</option>
+            <option value="VODAFONE_CASH">Vodafone Cash</option>
+          </select>
+          <input type="date" id="accDateFilter" class="inline-date" />
+          <button class="link-btn" id="accClearDate" data-i18n="clearFilter">All Dates</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="clean-table" id="accountingTable">
+          <thead>
+            <tr>
+              <th data-i18n="colDate">Date &amp; Time</th>
+              <th data-i18n="colType">Type</th>
+              <th data-i18n="colCategory">Category</th>
+              <th data-i18n="colMethod">Method</th>
+              <th data-i18n="colAmount">Amount</th>
+              <th data-i18n="colDetails">Details</th>
+              <th data-i18n="colStaff">Staff</th>
+            </tr>
+          </thead>
+          <tbody id="accountingTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== MODALS ==================== -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal-box" id="modalBox">
+      <div class="modal-header">
+        <h2 id="modalTitle">Modal</h2>
+        <button class="icon-btn" id="modalCloseBtn">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast Banner -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Hidden Contract Container for PDF Generation -->
+  <div id="pdfRenderScratchpad" class="pdf-scratchpad"></div>
+
+  <!-- Application Scripts -->
+  <script src="i18n.js" defer></script>
+  <script src="sync.js" defer></script>
+  <script src="map3d.js" defer></script>
+  <script src="contract-pdf.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
