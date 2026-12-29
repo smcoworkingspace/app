@@ -1,0 +1,1748 @@
+/**
+ * S&M Coworking Space — Main Application Logic
+ */
+const DRINK_MENU = [
+  { id: "water", nameAr: "مياه", nameEn: "Water", price: 10 },
+  { id: "tea", nameAr: "شاي", nameEn: "Tea", price: 20 },
+  { id: "coffee", nameAr: "قهوة", nameEn: "Coffee", price: 25 },
+  { id: "green_tea", nameAr: "شاي أخضر", nameEn: "Green Tea", price: 20 },
+  { id: "nescafe", nameAr: "نسكافيه", nameEn: "Nescafe", price: 20 },
+  { id: "hibiscus", nameAr: "كركديه", nameEn: "Hibiscus", price: 20 },
+  { id: "mint_tea", nameAr: "شاي بالنعناع", nameEn: "Mint Tea", price: 20 }
+];
+
+const OUT_CATEGORIES = [
+  { val: "مشتريات وتشغيل", en: "Purchases & Operations" },
+  { val: "مشروبات وضيافة", en: "Drinks & Hospitality" },
+  { val: "كهرباء ومرافق", en: "Electricity & Utilities" },
+  { val: "إيجار", en: "Rent" },
+  { val: "رواتب وأجور", en: "Salaries & Wages" },
+  { val: "سلفة", en: "Staff Advance" },
+  { val: "مواصلات", en: "Transportation" },
+  { val: "صيانة", en: "Maintenance" },
+  { val: "تسويق وإعلان", en: "Marketing & Ads" },
+  { val: "أخرى", en: "Other" }
+];
+
+const IN_CATEGORIES = [
+  { val: "Overdue Payment", ar: "تحصيل متأخرات" },
+  { val: "Deposit", ar: "عربون / مقدم حجز" },
+  { val: "New Money", ar: "إيداع رأس مال / تمويل" },
+  { val: "Gift", ar: "هدية / دعم" },
+  { val: "Other", ar: "أخرى" }
+];
+
+let state = {
+  activeTab: "overview",
+  overviewPeriod: "today",
+  countupPlayedOnce: false,
+  selectedLeadId: null,
+  crmStage: "ONGOING",
+  accTypeFilter: "ALL",
+  calYear: new Date().getFullYear(),
+  calMonth: new Date().getMonth(),
+  highlightedSessionId: null
+};
+
+/* ---------------- Helpers ---------------- */
+function todayISO() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function nowTimeHM() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function genId(prefix) {
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+}
+
+function getStaffName() {
+  return (document.getElementById("globalStaffName")?.value || "").trim();
+}
+
+function showToast(msg) {
+  const c = document.getElementById("toastContainer");
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  c.appendChild(el);
+  setTimeout(() => el.remove(), 3800);
+}
+
+function openModal(title, html) {
+  document.getElementById("modalTitle").textContent = title;
+  document.getElementById("modalBody").innerHTML = html;
+  document.getElementById("modalBackdrop").classList.remove("hidden");
+}
+
+function closeModal() {
+  document.getElementById("modalBackdrop").classList.add("hidden");
+}
+
+function animateNumber(el, target, useCountUp) {
+  const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!useCountUp || prefersReduced) {
+    el.textContent = Math.round(target).toLocaleString();
+    return;
+  }
+  const duration = 1400;
+  const start = performance.now();
+  function tick(now) {
+    const p = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = Math.round(target * eased).toLocaleString();
+    if (p < 1) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
+/* ---------------- Pricing Engine (Exact Rules + 10 PM Overnight Split) ---------------- */
+function calcBillableHours(minutes) {
+  if (minutes <= 60) return 1;
+  const fullHours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  return rem > 15 ? fullHours + 1 : fullHours;
+}
+
+function priceSegment(space, hours, isStudent, groupSize) {
+  if (space === "COMMON" || space === "UPSTAIRS_STUDY") {
+    if (isStudent) {
+      return hours >= 4 ? 100 : hours * 30;
+    }
+    return hours >= 4 ? 120 : hours * 35;
+  }
+  if (space === "MEETING_ROOM" || space === "CLASSROOM") {
+    const rate = Number(groupSize || 1) >= 6 ? 200 : 100;
+    return hours * rate;
+  }
+  if (space === "AUDITORIUM") {
+    return hours * 300;
+  }
+  return 0;
+}
+
+/**
+ * Splits overnight stays at 22:00 closing time: "as soon as it hit closing time we started counting a new day"
+ */
+function calculateSessionPrice(session, checkOutDate = new Date()) {
+  const start = new Date(session.checkIn);
+  const end = checkOutDate > start ? checkOutDate : new Date(start.getTime() + 60000);
+
+  const closingBoundary = new Date(start);
+  closingBoundary.setHours(22, 0, 0, 0);
+
+  let segments = [];
+  if (start < closingBoundary && end > closingBoundary) {
+    const minsDay1 = Math.max(1, Math.round((closingBoundary - start) / 60000));
+    const minsDay2 = Math.max(1, Math.round((end - closingBoundary) / 60000));
+    const h1 = calcBillableHours(minsDay1);
+    const h2 = calcBillableHours(minsDay2);
+    segments.push({ label: "Before 10:00 PM", hours: h1, cost: priceSegment(session.space, h1, session.isStudent, session.groupSize) });
+    segments.push({ label: "After 10:00 PM (New Day)", hours: h2, cost: priceSegment(session.space, h2, session.isStudent, session.groupSize) });
+  } else {
+    const mins = Math.max(1, Math.round((end - start) / 60000));
+    const h = calcBillableHours(mins);
+    segments.push({ label: "Standard", hours: h, cost: priceSegment(session.space, h, session.isStudent, session.groupSize) });
+  }
+
+  const totalHours = segments.reduce((a, b) => a + b.hours, 0);
+  const spaceTotal = segments.reduce((a, b) => a + b.cost, 0);
+  return {
+    totalHours,
+    spaceTotal,
+    closingSplitApplied: segments.length > 1,
+    segments
+  };
+}
+
+/* ---------------- Tab Switching ---------------- */
+function switchTab(tabName) {
+  state.activeTab = tabName;
+  document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
+
+  if (tabName === "live") {
+    if (!window.SMMap3D.initialized) {
+      window.SMMap3D.init("map3dContainer", {
+        onFreeClick: (space, seatNumber) => openCheckInModal(space, seatNumber),
+        onOccupiedClick: (session) => openEndSessionModal(session.sessionId)
+      });
+    }
+    setTimeout(() => {
+      window.SMMap3D.resize();
+      renderLive();
+    }, 60);
+  }
+  renderAll();
+}
+
+/* ---------------- Overview & Shift / Cash Reconciliation ---------------- */
+function getOverviewDateBounds() {
+  const today = new Date();
+  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  if (state.overviewPeriod === "today") return [fmt(today), fmt(today)];
+  if (state.overviewPeriod === "yesterday") {
+    const y = new Date(today);
+    y.setDate(y.getDate() - 1);
+    return [fmt(y), fmt(y)];
+  }
+  if (state.overviewPeriod === "week") {
+    const w = new Date(today);
+    w.setDate(w.getDate() - 6);
+    return [fmt(w), fmt(today)];
+  }
+  if (state.overviewPeriod === "month") {
+    return [`${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`, fmt(today)];
+  }
+  const f = document.getElementById("ovFromDate").value || fmt(today);
+  const tD = document.getElementById("ovToDate").value || fmt(today);
+  return [f, tD];
+}
+
+function getExpectedCashBalanceUpTo(dateStr = null) {
+  return SMStore.db.accounting.reduce((sum, tx) => {
+    if (tx.method !== "CASH") return sum;
+    if (dateStr && String(tx.date) > dateStr) return sum;
+    const amt = Number(tx.amount || 0);
+    return tx.type === "IN" ? sum + amt : sum - amt;
+  }, 0);
+}
+
+function renderOverview() {
+  const [fromD, toD] = getOverviewDateBounds();
+  const closedSessions = SMStore.db.sessions.filter((s) => s.status === "CLOSED" && s.date >= fromD && s.date <= toD);
+  const activeSessions = SMStore.db.sessions.filter((s) => s.status === "ACTIVE");
+  const accInRange = SMStore.db.accounting.filter((tx) => tx.date >= fromD && tx.date <= toD);
+
+  const revenue = accInRange.filter((t) => t.type === "IN").reduce((s, t) => s + Number(t.amount || 0), 0);
+  const expenses = accInRange.filter((t) => t.type === "OUT").reduce((s, t) => s + Number(t.amount || 0), 0);
+  const uniqueCustomers = new Set(closedSessions.map((s) => s.clientId)).size;
+
+  const crmLeads = SMStore.db.crm;
+  const wonCount = crmLeads.filter((l) => l.stage === "WON").length;
+  const winRate = crmLeads.length ? Math.round((wonCount / crmLeads.length) * 100) : 0;
+
+  const playAnim = !state.countupPlayedOnce;
+  animateNumber(document.querySelector('[data-countup="ovRevenue"]'), revenue, playAnim);
+  animateNumber(document.querySelector('[data-countup="ovCustomers"]'), uniqueCustomers, playAnim);
+  animateNumber(document.querySelector('[data-countup="ovNet"]'), revenue - expenses, playAnim);
+  animateNumber(document.querySelector('[data-countup="ovWinRate"]'), winRate, playAnim);
+  state.countupPlayedOnce = true;
+
+  document.getElementById("ovRevenueSplit").textContent = `${closedSessions.length} closed tabs`;
+  document.getElementById("ovActiveNow").textContent = `${activeSessions.length} active right now`;
+  document.getElementById("ovExpensesNote").textContent = `${expenses.toLocaleString()} EGP out`;
+  document.getElementById("ovCrmNote").textContent = `${wonCount} won / ${crmLeads.length} total leads`;
+
+  // Funnel Dots on a Line
+  const ongoing = crmLeads.filter((l) => l.stage === "ONGOING").length;
+  const contacted = crmLeads.filter((l) => Number(l.contactCount || 0) > 0).length;
+  const steps = [
+    { val: crmLeads.length, lbl: window.currentLang === "ar" ? "عملاء محتملون" : "Total Leads" },
+    { val: contacted, lbl: window.currentLang === "ar" ? "تم التواصل" : "Contacted" },
+    { val: ongoing, lbl: window.currentLang === "ar" ? "محادثات جارية" : "Ongoing" },
+    { val: wonCount, lbl: window.currentLang === "ar" ? "تم الاتفاق" : "Won" },
+    { val: uniqueCustomers, lbl: window.currentLang === "ar" ? "زيارات مدفوعة" : "Paid Visits" }
+  ];
+  document.getElementById("overviewFunnel").innerHTML = steps.map((st) => `
+    <div class="funnel-step">
+      <div class="funnel-dot"></div>
+      <div class="funnel-val">${st.val}</div>
+      <div class="funnel-lbl">${st.lbl}</div>
+    </div>
+  `).join("");
+
+  // Space & Cafeteria Breakdown
+  const bySpace = {};
+  let drinksSum = 0;
+  closedSessions.forEach((s) => {
+    bySpace[s.space] = (bySpace[s.space] || 0) + Number(s.spaceTotal || 0);
+    drinksSum += Number(s.drinksTotal || 0);
+  });
+  const rowsHtml = Object.entries(bySpace).map(([k, v]) => `
+    <div class="clean-row">
+      <span class="clean-row-main">${k}</span>
+      <strong>${v.toLocaleString()} EGP</strong>
+    </div>
+  `).join("") + `
+    <div class="clean-row">
+      <span class="clean-row-main">☕ Kitchen / Drinks</span>
+      <strong>${drinksSum.toLocaleString()} EGP</strong>
+    </div>
+  `;
+  document.getElementById("ovSpaceBreakdown").innerHTML = rowsHtml;
+
+  // Recent Activity & Day Logs
+  const recentLogs = SMStore.db.dayLogs.slice(0, 6).map((d) => `
+    <div class="clean-row">
+      <div>
+        <div class="clean-row-main">${d.date} — ${d.startTime || "?"} → ${d.endTime || "Open"}</div>
+        <div class="clean-row-sub">${d.staffName || ""}</div>
+      </div>
+      <span class="status-chip ${d.status === "CLOSED" ? "chip-green" : "chip-amber"}">${d.status}</span>
+    </div>
+  `).join("");
+  document.getElementById("ovRecentActivity").innerHTML = recentLogs || `<div class="empty-state">No day logs yet. Click Start Day above!</div>`;
+
+  // Shift Bar Status for selected date
+  const shiftDate = document.getElementById("shiftDatePicker").value || todayISO();
+  const dayLog = SMStore.db.dayLogs.find((d) => d.date === shiftDate);
+  const chip = document.getElementById("shiftStatusText");
+  const times = document.getElementById("shiftTimesText");
+  if (!dayLog) {
+    chip.className = "status-chip chip-amber";
+    chip.textContent = "Not Started";
+    times.textContent = "";
+  } else if (dayLog.status === "OPEN") {
+    chip.className = "status-chip chip-green";
+    chip.textContent = "Day Open";
+    times.textContent = `Started ${dayLog.startTime}`;
+  } else {
+    chip.className = "status-chip chip-slate";
+    chip.textContent = "Day Closed";
+    times.textContent = `${dayLog.startTime} → ${dayLog.endTime} (Cash: ${dayLog.countedCash} EGP)`;
+  }
+}
+
+function handleStartDay() {
+  const date = document.getElementById("shiftDatePicker").value || todayISO();
+  const staff = getStaffName();
+  if (!staff) return showToast("Enter your Staff Name in the top bar first.");
+  const existing = SMStore.db.dayLogs.find((d) => d.date === date);
+  const rec = {
+    date,
+    startTime: existing?.startTime || nowTimeHM(),
+    endTime: existing?.endTime || "",
+    expectedCash: existing?.expectedCash || 0,
+    countedCash: existing?.countedCash || 0,
+    discrepancy: existing?.discrepancy || 0,
+    status: "OPEN",
+    staffName: staff,
+    notes: existing?.notes || ""
+  };
+  SMStore.upsert("DAY_LOGS", "dayLogs", "date", rec);
+  renderOverview();
+  showToast(`Day ${date} started at ${rec.startTime}`);
+}
+
+function openEditDayModal() {
+  const date = document.getElementById("shiftDatePicker").value || todayISO();
+  const existing = SMStore.db.dayLogs.find((d) => d.date === date) || { date, startTime: "10:00", endTime: "22:00", notes: "", status: "OPEN" };
+  openModal(`Edit Day Log — ${date}`, `
+    <div class="form-grid">
+      <div>
+        <label class="field-label">Start Time</label>
+        <input type="time" id="edStart" class="field-input" value="${existing.startTime || "10:00"}" />
+      </div>
+      <div>
+        <label class="field-label">End Time</label>
+        <input type="time" id="edEnd" class="field-input" value="${existing.endTime || ""}" />
+      </div>
+      <div class="form-full">
+        <label class="field-label">Notes</label>
+        <textarea id="edNotes" class="field-input" rows="2">${existing.notes || ""}</textarea>
+      </div>
+      <div class="form-full">
+        <button class="btn btn-primary" id="saveEditDayBtn">Save Day Log</button>
+      </div>
+    </div>
+  `);
+  document.getElementById("saveEditDayBtn").onclick = () => {
+    const rec = {
+      ...existing,
+      date,
+      startTime: document.getElementById("edStart").value,
+      endTime: document.getElementById("edEnd").value,
+      notes: document.getElementById("edNotes").value,
+      staffName: getStaffName() || existing.staffName || "Staff"
+    };
+    SMStore.upsert("DAY_LOGS", "dayLogs", "date", rec);
+    closeModal();
+    renderOverview();
+    showToast("Day log updated");
+  };
+}
+
+function openEndDayModal() {
+  const date = document.getElementById("shiftDatePicker").value || todayISO();
+  const expectedCash = getExpectedCashBalanceUpTo(date);
+  const existing = SMStore.db.dayLogs.find((d) => d.date === date) || { date, startTime: "10:00" };
+
+  openModal(`End Day & Cash Drawer Count (${date})`, `
+    <p class="muted-text">Before closing the day, count the physical cash inside the drawer. If it doesn't match the system balance, you must record the missing In/Out transaction in Accounting first.</p>
+    <div class="form-grid" style="margin-top:12px;">
+      <div>
+        <label class="field-label">System Expected Cash</label>
+        <div class="kpi-num">${expectedCash.toLocaleString()} EGP</div>
+      </div>
+      <div>
+        <label class="field-label">End Time</label>
+        <input type="time" id="endDayTime" class="field-input" value="${nowTimeHM()}" />
+      </div>
+      <div class="form-full">
+        <label class="field-label">Actual Cash Counted in Drawer (EGP) *</label>
+        <input type="number" id="countedCashInput" class="field-input" placeholder="Enter exact cash counted..." />
+      </div>
+      <div id="discrepancyBox" class="form-full hidden"></div>
+      <div class="form-full" style="display:flex; gap:10px; justify-content:flex-end;">
+        <button class="btn btn-primary" id="confirmEndDayBtn">Verify &amp; Close Day</button>
+      </div>
+    </div>
+  `);
+
+  document.getElementById("confirmEndDayBtn").onclick = () => {
+    const raw = document.getElementById("countedCashInput").value;
+    if (raw === "") return showToast("Please enter the counted cash amount.");
+    const counted = Number(raw);
+    const diff = counted - expectedCash;
+
+    if (Math.abs(diff) > 0.01) {
+      const box = document.getElementById("discrepancyBox");
+      box.classList.remove("hidden");
+      box.innerHTML = `
+        <div style="padding:12px; background:var(--red-soft); border:1px solid var(--red); border-radius:8px; color:var(--red);">
+          <strong>Cannot End Day — Cash Discrepancy Detected (${diff > 0 ? "+" : ""}${diff.toFixed(2)} EGP)</strong><br/>
+          <span style="font-size:13px;">The drawer count does not match the recorded cash. Please record the missing ${diff < 0 ? "Money Out" : "Money In"} in Accounting first.</span>
+          <div style="margin-top:10px;">
+            <button class="btn btn-danger-soft btn-sm" id="goToAccountingFixBtn">Go to Accounting to Fix</button>
+          </div>
+        </div>
+      `;
+      document.getElementById("goToAccountingFixBtn").onclick = () => {
+        closeModal();
+        switchTab("accounting");
+      };
+      return;
+    }
+
+    const staff = getStaffName() || existing.staffName || "Staff";
+    SMStore.upsert("DAY_LOGS", "dayLogs", "date", {
+      ...existing,
+      date,
+      endTime: document.getElementById("endDayTime").value,
+      expectedCash,
+      countedCash: counted,
+      discrepancy: 0,
+      status: "CLOSED",
+      staffName: staff
+    });
+    closeModal();
+    renderOverview();
+    showToast(`Day ${date} closed with 0 discrepancy!`);
+  };
+}
+
+/* ---------------- Tab 2: Live & Activity + Check-In / Check-Out ---------------- */
+function renderLive() {
+  const active = SMStore.db.sessions.filter((s) => s.status === "ACTIVE");
+  document.getElementById("activeCountBadge").textContent = `${active.length} Active`;
+  window.SMMap3D.updateStates(active);
+
+  const listEl = document.getElementById("activeSessionsList");
+  if (active.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">No clients checked in right now. Click any seat or room on the 3D map!</div>`;
+    return;
+  }
+
+  listEl.innerHTML = active.map((s) => {
+    const liveCalc = calculateSessionPrice(s, new Date());
+    const mins = Math.round((Date.now() - new Date(s.checkIn).getTime()) / 60000);
+    const isHi = state.highlightedSessionId === s.sessionId;
+    return `
+      <div class="active-card ${isHi ? "highlighted" : ""}" onclick="openEndSessionModal('${s.sessionId}')">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>${s.clientName}</strong>
+          <span class="status-chip chip-green">${s.space}${s.seatNumber ? " #" + s.seatNumber : ""}</span>
+        </div>
+        <div class="muted-text" style="margin-top:4px;">
+          ${s.clientPhone} • ${Math.floor(mins / 60)}h ${mins % 60}m • Est: <b>${liveCalc.spaceTotal} EGP</b>
+          ${s.isStudent ? " • 🎓 Student" : ""}
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function handleLiveSearch(query) {
+  const box = document.getElementById("liveSearchResults");
+  const q = query.trim();
+  if (!q) {
+    box.classList.add("hidden");
+    state.highlightedSessionId = null;
+    renderLive();
+    return;
+  }
+
+  const activeMatches = SMStore.db.sessions.filter(
+    (s) => s.status === "ACTIVE" && (fuzzyMatch(q, s.clientName) || normalizePhone(s.clientPhone).includes(toWesternDigits(q)) || String(s.clientPhone).includes(q))
+  );
+  const clientMatches = SMStore.db.clients.filter(
+    (c) => fuzzyMatch(q, c.name) || normalizePhone(c.phone).includes(toWesternDigits(q))
+  ).slice(0, 5);
+
+  if (activeMatches.length === 1) {
+    state.highlightedSessionId = activeMatches[0].sessionId;
+    renderLive();
+  }
+
+  let html = "";
+  activeMatches.forEach((s) => {
+    html += `<div class="search-item" onclick="openEndSessionModal('${s.sessionId}')">
+      <div><strong>${s.clientName}</strong> <span class="muted-text">(${s.clientPhone})</span></div>
+      <span class="status-chip chip-green">End Session →</span>
+    </div>`;
+  });
+  clientMatches.forEach((c) => {
+    if (activeMatches.some((a) => a.clientId === c.clientId)) return;
+    html += `<div class="search-item" onclick="openCheckInModal('COMMON', null, '${c.clientId}')">
+      <div><strong>${c.name}</strong> <span class="muted-text">(${c.phone})</span></div>
+      <span class="status-chip chip-slate">Check In</span>
+    </div>`;
+  });
+
+  box.innerHTML = html || `<div class="search-item"><span class="muted-text">No match — click + New Check-In</span></div>`;
+  box.classList.remove("hidden");
+}
+
+function openCheckInModal(defaultSpace = "COMMON", defaultSeat = null, prefillClientId = null) {
+  document.getElementById("liveSearchResults").classList.add("hidden");
+  const activeAuditorium = SMStore.db.sessions.find((s) => s.status === "ACTIVE" && s.space === "AUDITORIUM");
+  if (defaultSpace === "COMMON" && activeAuditorium) {
+    showToast("Common Area is currently blocked by an active Auditorium booking!");
+    defaultSpace = "UPSTAIRS_STUDY";
+  }
+
+  const preClient = prefillClientId ? SMStore.db.clients.find((c) => c.clientId === prefillClientId) : null;
+
+  openModal(window.currentLang === "ar" ? "تسجيل دخول عميل" : "Client Check-In", `
+    <div id="referralArrivalAlert" class="hidden" style="padding:12px; background:var(--green-soft); border:1px solid var(--green); border-radius:8px; color:var(--green); margin-bottom:14px;">
+      🎁 <strong>REFERRAL OFFER AVAILABLE!</strong> Tell this client right now they get their choice of a <strong>Free 1 Hour OR Free Drink</strong> on this visit!
+    </div>
+    <div class="form-grid">
+      <div>
+        <label class="field-label">Phone Number (Client ID) *</label>
+        <input type="tel" id="ciPhone" class="field-input" value="${preClient?.phone || ""}" placeholder="010..." />
+      </div>
+      <div>
+        <label class="field-label">Client Name *</label>
+        <input type="text" id="ciName" class="field-input" value="${preClient?.name || ""}" placeholder="Full name..." />
+      </div>
+      <div>
+        <label class="field-label">Space *</label>
+        <select id="ciSpace" class="field-input">
+          <option value="COMMON" ${defaultSpace === "COMMON" ? "selected" : ""} ${activeAuditorium ? "disabled" : ""}>Common Area (35/hr, 120 Day)</option>
+          <option value="UPSTAIRS_STUDY" ${defaultSpace === "UPSTAIRS_STUDY" ? "selected" : ""}>Upstairs Empty Office Study</option>
+          <option value="MEETING_ROOM" ${defaultSpace === "MEETING_ROOM" ? "selected" : ""}>Meeting Room (100 / 200 hr)</option>
+          <option value="CLASSROOM" ${defaultSpace === "CLASSROOM" ? "selected" : ""}>Classroom (100 / 200 hr)</option>
+          <option value="AUDITORIUM" ${defaultSpace === "AUDITORIUM" ? "selected" : ""}>Auditorium Full Common (300/hr)</option>
+        </select>
+      </div>
+      <div id="ciSeatWrap">
+        <label class="field-label">Seat # (1–24)</label>
+        <input type="number" id="ciSeat" class="field-input" min="1" max="24" value="${defaultSeat || 1}" />
+      </div>
+      <div id="ciGroupWrap" class="hidden">
+        <label class="field-label">Group Size (People)</label>
+        <input type="number" id="ciGroup" class="field-input" min="1" value="2" />
+      </div>
+      <div class="form-full" style="display:flex; align-items:center; gap:10px;">
+        <input type="checkbox" id="ciStudent" ${preClient?.isStudent ? "checked" : ""} />
+        <label for="ciStudent" style="font-weight:700;">Student Rate (30 EGP/hr, 100 EGP Full Day)</label>
+      </div>
+      <div class="form-full">
+        <button class="btn btn-primary" id="submitCheckInBtn">Open Tab &amp; Start Timer</button>
+      </div>
+    </div>
+  `);
+
+  const phoneInp = document.getElementById("ciPhone");
+  const nameInp = document.getElementById("ciName");
+  const stuChk = document.getElementById("ciStudent");
+  const alertBox = document.getElementById("referralArrivalAlert");
+
+  function checkExisting() {
+    const norm = normalizePhone(phoneInp.value);
+    const found = SMStore.db.clients.find((c) => c.clientId === norm || normalizePhone(c.phone) === norm);
+    if (found) {
+      if (!nameInp.value) nameInp.value = found.name;
+      if (found.isStudent) stuChk.checked = true;
+      alertBox.classList.toggle("hidden", found.referralRewardStatus !== "PENDING_NEXT_VISIT");
+    } else {
+      alertBox.classList.add("hidden");
+    }
+  }
+  phoneInp.addEventListener("input", checkExisting);
+  if (preClient) checkExisting();
+
+  const spaceSel = document.getElementById("ciSpace");
+  const toggleSpaceExtras = () => {
+    const v = spaceSel.value;
+    document.getElementById("ciSeatWrap").classList.toggle("hidden", v !== "COMMON");
+    document.getElementById("ciGroupWrap").classList.toggle("hidden", v !== "MEETING_ROOM" && v !== "CLASSROOM");
+  };
+  spaceSel.addEventListener("change", toggleSpaceExtras);
+  toggleSpaceExtras();
+
+  document.getElementById("submitCheckInBtn").onclick = () => {
+    const phone = normalizePhone(phoneInp.value);
+    const name = nameInp.value.trim();
+    const staff = getStaffName() || "Reception";
+    if (!phone || !name) return showToast("Name and Phone number are required!");
+
+    let client = SMStore.db.clients.find((c) => c.clientId === phone);
+    if (!client) {
+      client = {
+        clientId: phone,
+        name,
+        phone,
+        isStudent: stuChk.checked,
+        source: "",
+        sourceDetails: "",
+        referrerPhone: "",
+        referrerName: "",
+        referralRewardStatus: "NONE",
+        referralRewardType: "",
+        visitsCount: 0,
+        accountManager: staff,
+        createdAt: new Date().toISOString(),
+        notes: ""
+      };
+      SMStore.upsert("CLIENTS", "clients", "clientId", client);
+    } else if (stuChk.checked && !client.isStudent) {
+      client.isStudent = true;
+      SMStore.upsert("CLIENTS", "clients", "clientId", client);
+    }
+
+    const space = spaceSel.value;
+    const session = {
+      sessionId: genId("SES"),
+      date: todayISO(),
+      clientId: client.clientId,
+      clientName: name,
+      clientPhone: phone,
+      space,
+      seatNumber: space === "COMMON" ? Number(document.getElementById("ciSeat").value || 1) : "",
+      groupSize: Number(document.getElementById("ciGroup").value || 1),
+      isStudent: stuChk.checked || Boolean(client.isStudent),
+      checkIn: new Date().toISOString(),
+      checkOut: "",
+      closingSplitApplied: false,
+      billableHours: 0,
+      spaceTotal: 0,
+      drinksJson: "[]",
+      drinksTotal: 0,
+      referralRewardApplied: "",
+      discountAmount: 0,
+      discountReason: "",
+      finalTotal: 0,
+      paymentMethod: "UNPAID",
+      staffName: staff,
+      status: "ACTIVE"
+    };
+
+    SMStore.upsert("SESSIONS", "sessions", "sessionId", session);
+    closeModal();
+    renderLive();
+    showToast(`${name} checked into ${space}`);
+  };
+}
+
+function openEndSessionModal(sessionId) {
+  document.getElementById("liveSearchResults").classList.add("hidden");
+  const session = SMStore.db.sessions.find((s) => s.sessionId === sessionId);
+  if (!session) return;
+  const client = SMStore.db.clients.find((c) => c.clientId === session.clientId) || {};
+  const isNewClient = !client.source;
+  const hasReferralReward = client.referralRewardStatus === "PENDING_NEXT_VISIT";
+
+  const drinkCounts = {};
+  DRINK_MENU.forEach((d) => { drinkCounts[d.id] = 0; });
+
+  const calc = calculateSessionPrice(session, new Date());
+
+  openModal(`Close Tab — ${session.clientName}`, `
+    <div id="endStep1">
+      <label class="field-label">1. Did they have anything from the Kitchen?</label>
+      <div class="drinks-grid" style="margin-bottom:14px;">
+        ${DRINK_MENU.map((d) => `
+          <div class="drink-row">
+            <div><strong>${d.nameAr}</strong> <span class="muted-text">(${d.price} EGP)</span></div>
+            <div class="stepper">
+              <button type="button" class="step-btn" onclick="adjDrink('${d.id}', -1)">-</button>
+              <span id="dq-${d.id}">0</span>
+              <button type="button" class="step-btn" onclick="adjDrink('${d.id}', 1)">+</button>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+
+      ${isNewClient ? `
+        <div class="form-grid" style="margin-bottom:14px; padding-top:10px; border-top:1px solid var(--pale-sand);">
+          <div class="form-full">
+            <label class="field-label">2. How did they find out about us? (New Client) *</label>
+            <select id="esSource" class="field-input">
+              <option value="">Select source...</option>
+              <option value="Social Media">Social Media (Facebook / Instagram)</option>
+              <option value="Referral">Referral (From a friend)</option>
+              <option value="Google Maps">Google Maps</option>
+              <option value="Walk-in">Walk-in</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+          <div id="esOtherWrap" class="form-full hidden">
+            <label class="field-label">Specify Other Source *</label>
+            <input type="text" id="esOtherText" class="field-input" placeholder="e.g. University poster, Telegram group..." />
+          </div>
+          <div id="esRefWrap" class="form-full hidden">
+            <label class="field-label">Referrer Name or Phone (Optional — so they also get the gift)</label>
+            <input type="text" id="esReferrer" class="field-input" placeholder="Optional..." />
+          </div>
+        </div>
+      ` : ""}
+
+      <div style="padding:12px; background:var(--ivory); border:1px solid var(--greige); border-radius:8px; margin-bottom:14px;">
+        <div><strong>Time:</strong> ${calc.totalHours} billable hr(s) → <b>${calc.spaceTotal} EGP</b>
+          ${calc.closingSplitApplied ? `<span class="status-chip chip-amber">10 PM New-Day Split Applied</span>` : ""}
+        </div>
+        <div id="esDrinksLine"><strong>Drinks:</strong> 0 EGP</div>
+        ${hasReferralReward ? `
+          <div style="margin-top:8px;">
+            <label class="field-label" style="color:var(--green);">🎁 Apply Referral Gift:</label>
+            <select id="esReferralChoice" class="field-input">
+              <option value="NONE">Save for later</option>
+              <option value="FREE_HOUR">Free 1 Hour (-${session.isStudent ? 30 : 35} EGP)</option>
+              <option value="FREE_DRINK">Free Drink (Deducts 1 Drink)</option>
+            </select>
+          </div>
+        ` : ""}
+      </div>
+
+      <div class="form-grid" style="margin-bottom:14px;">
+        <div>
+          <label class="field-label">Final Total (EGP) — Edit to Discount</label>
+          <input type="number" id="esFinalTotal" class="field-input" value="${calc.spaceTotal}" />
+        </div>
+        <div>
+          <label class="field-label">Payment Method *</label>
+          <select id="esMethod" class="field-input">
+            <option value="CASH">Cash</option>
+            <option value="INSTAPAY">InstaPay</option>
+            <option value="VODAFONE_CASH">Vodafone Cash</option>
+          </select>
+        </div>
+        <div id="esDiscountReasonWrap" class="form-full hidden">
+          <label class="field-label">Discount Reason *</label>
+          <select id="esDiscPreset" class="field-input" style="margin-bottom:6px;">
+            <option value="">Select reason...</option>
+            <option value="Student discount">Student discount (Saves student profile)</option>
+            <option value="Promo / Loyalty">Promo / Loyalty</option>
+            <option value="Other">Other (write below)</option>
+          </select>
+          <input type="text" id="esDiscCustom" class="field-input" placeholder="Explain discount if Other..." />
+        </div>
+      </div>
+
+      <button class="btn btn-success-soft" id="finalizeTabBtn" style="width:100%;">Confirm Payment &amp; Close Tab</button>
+    </div>
+  `);
+
+  let baseComputedTotal = calc.spaceTotal;
+  const finalInp = document.getElementById("esFinalTotal");
+  const discWrap = document.getElementById("esDiscountReasonWrap");
+
+  function recomputeTotals() {
+    let drinksSum = 0;
+    let maxDrink = 0;
+    DRINK_MENU.forEach((d) => {
+      const q = drinkCounts[d.id];
+      if (q > 0) {
+        drinksSum += q * d.price;
+        if (d.price > maxDrink) maxDrink = d.price;
+      }
+    });
+    document.getElementById("esDrinksLine").innerHTML = `<strong>Drinks:</strong> ${drinksSum} EGP`;
+
+    let giftDeduct = 0;
+    const refSel = document.getElementById("esReferralChoice");
+    if (refSel) {
+      if (refSel.value === "FREE_HOUR") giftDeduct = session.isStudent ? 30 : 35;
+      if (refSel.value === "FREE_DRINK") giftDeduct = maxDrink;
+    }
+
+    baseComputedTotal = Math.max(0, calc.spaceTotal + drinksSum - giftDeduct);
+    finalInp.value = baseComputedTotal;
+    discWrap.classList.add("hidden");
+  }
+
+  window.adjDrink = (id, delta) => {
+    drinkCounts[id] = Math.max(0, (drinkCounts[id] || 0) + delta);
+    document.getElementById(`dq-${id}`).textContent = drinkCounts[id];
+    recomputeTotals();
+  };
+
+  if (document.getElementById("esReferralChoice")) {
+    document.getElementById("esReferralChoice").addEventListener("change", recomputeTotals);
+  }
+
+  finalInp.addEventListener("input", () => {
+    discWrap.classList.toggle("hidden", Number(finalInp.value) >= baseComputedTotal);
+  });
+
+  if (isNewClient) {
+    const srcSel = document.getElementById("esSource");
+    srcSel.addEventListener("change", () => {
+      document.getElementById("esOtherWrap").classList.toggle("hidden", srcSel.value !== "Other");
+      document.getElementById("esRefWrap").classList.toggle("hidden", srcSel.value !== "Referral");
+    });
+  }
+
+  document.getElementById("finalizeTabBtn").onclick = () => {
+    let source = client.source || "";
+    let sourceDetails = client.sourceDetails || "";
+    let referrerRaw = "";
+
+    if (isNewClient) {
+      source = document.getElementById("esSource").value;
+      if (!source) return showToast("Please ask how they found out about us!");
+      if (source === "Other") {
+        sourceDetails = document.getElementById("esOtherText").value.trim();
+        if (!sourceDetails) return showToast("Please enter details for 'Other'.");
+      }
+      if (source === "Referral") {
+        referrerRaw = document.getElementById("esReferrer").value.trim();
+      }
+    }
+
+    const finalTotal = Number(finalInp.value || 0);
+    const discountAmount = Math.max(0, baseComputedTotal - finalTotal);
+    let discountReason = "";
+    if (discountAmount > 0) {
+      const preset = document.getElementById("esDiscPreset").value;
+      const custom = document.getElementById("esDiscCustom").value.trim();
+      discountReason = preset === "Other" ? custom : (preset || custom);
+      if (!discountReason) return showToast("Please provide a discount reason!");
+    }
+
+    const drinksList = [];
+    let drinksTotal = 0;
+    DRINK_MENU.forEach((d) => {
+      if (drinkCounts[d.id] > 0) {
+        drinksList.push({ id: d.id, name: d.nameAr, qty: drinkCounts[d.id], price: d.price });
+        drinksTotal += drinkCounts[d.id] * d.price;
+      }
+    });
+
+    const staff = getStaffName() || session.staffName || "Reception";
+    const method = document.getElementById("esMethod").value;
+
+    // Update Client profile (student discount auto-save + referral tracking)
+    const updatedClient = {
+      ...client,
+      clientId: session.clientId,
+      name: session.clientName,
+      phone: session.clientPhone,
+      source,
+      sourceDetails,
+      visitsCount: Number(client.visitsCount || 0) + 1
+    };
+    if (discountReason === "Student discount") updatedClient.isStudent = true;
+
+    const refChoice = document.getElementById("esReferralChoice")?.value || "NONE";
+    if (hasReferralReward && refChoice !== "NONE") {
+      updatedClient.referralRewardStatus = "REDEEMED";
+      updatedClient.referralRewardType = refChoice;
+    }
+
+    let showReferralClosePrompt = false;
+    if (isNewClient && source === "Referral") {
+      updatedClient.referralRewardStatus = "PENDING_NEXT_VISIT";
+      updatedClient.referrerName = referrerRaw;
+      const refNorm = normalizePhone(referrerRaw);
+      if (refNorm) {
+        updatedClient.referrerPhone = refNorm;
+        const referrerClient = SMStore.db.clients.find((c) => c.clientId === refNorm);
+        if (referrerClient) {
+          SMStore.upsert("CLIENTS", "clients", "clientId", {
+            ...referrerClient,
+            referralRewardStatus: "PENDING_NEXT_VISIT"
+          });
+        }
+      }
+      showReferralClosePrompt = true;
+    }
+
+    SMStore.upsert("CLIENTS", "clients", "clientId", updatedClient);
+
+    // Close Session
+    SMStore.upsert("SESSIONS", "sessions", "sessionId", {
+      ...session,
+      checkOut: new Date().toISOString(),
+      closingSplitApplied: calc.closingSplitApplied,
+      billableHours: calc.totalHours,
+      spaceTotal: calc.spaceTotal,
+      drinksJson: JSON.stringify(drinksList),
+      drinksTotal,
+      referralRewardApplied: refChoice !== "NONE" ? refChoice : "",
+      discountAmount,
+      discountReason,
+      finalTotal,
+      paymentMethod: method,
+      staffName: staff,
+      status: "CLOSED"
+    });
+
+    // Log to Accounting (IN)
+    SMStore.upsert("ACCOUNTING", "accounting", "txId", {
+      txId: genId("TX"),
+      timestamp: new Date().toISOString(),
+      date: todayISO(),
+      type: "IN",
+      category: `Session (${session.space})`,
+      amount: finalTotal,
+      method,
+      details: `${session.clientName} • ${calc.totalHours}h + ${drinksTotal} EGP drinks`,
+      linkedClientId: session.clientId,
+      linkedRefId: session.sessionId,
+      staffName: staff
+    });
+
+    closeModal();
+    renderAll();
+
+    if (showReferralClosePrompt) {
+      openModal("🎁 Tell Client About Referral Reward!", `
+        <p style="font-size:16px; line-height:1.6;">
+          Please let <strong>${session.clientName}</strong> know before they leave:<br/><br/>
+          Because they came via a referral, on their <strong>next visit</strong> they get their choice of a <strong>Free 1 Hour OR Free Drink</strong> — and the person who referred them gets one too!
+        </p>
+        <button class="btn btn-primary" onclick="closeModal()">Got it!</button>
+      `);
+    } else {
+      showToast(`Tab closed: ${finalTotal} EGP (${method})`);
+    }
+  };
+}
+
+/* ---------------- Tab 3: Sales / CRM + Virtual Office Contracts ---------------- */
+function getLeadColorClass(lead) {
+  if (lead.stage !== "ONGOING") return "";
+  const last = new Date(lead.lastContactedAt || lead.createdAt);
+  const hrs = (Date.now() - last.getTime()) / 3600000;
+  if (hrs > 48) return "stage-red";
+  if (hrs > 24) return "stage-yellow";
+  return "stage-green";
+}
+
+function renderCRM() {
+  const isContracts = state.crmStage === "CONTRACTS";
+  document.getElementById("crmContentArea").classList.toggle("hidden", isContracts);
+  document.getElementById("crmContractsArea").classList.toggle("hidden", !isContracts);
+
+  if (isContracts) {
+    const list = SMStore.db.contracts;
+    document.getElementById("crmContractsArea").innerHTML = list.length === 0
+      ? `<div class="empty-state">No Virtual Office contracts generated yet. Click "Virtual Office Contract" above to create one!</div>`
+      : list.map((c) => `
+          <div class="clean-row">
+            <div>
+              <div class="clean-row-main">${c.tradeName} — ${c.repName} (Office #${c.officeNumber})</div>
+              <div class="clean-row-sub">${c.startDate} → ${c.endDate} • ${c.annualRent} EGP</div>
+            </div>
+            <button class="btn btn-outline btn-sm" onclick='SMContractPDF.downloadPdf(${JSON.stringify(c).replace(/'/g, "&#39;")})'>⬇ PDF</button>
+          </div>
+        `).join("");
+    return;
+  }
+
+  const q = document.getElementById("crmSearchInput").value.trim();
+  const leads = SMStore.db.crm.filter((l) => l.stage === state.crmStage && (!q || fuzzyMatch(q, l.name) || String(l.phone).includes(q)));
+
+  document.getElementById("crmListPane").innerHTML = leads.length === 0
+    ? `<div class="empty-state">No leads in ${state.crmStage}</div>`
+    : leads.map((l) => `
+      <div class="crm-lead-item ${getLeadColorClass(l)} ${state.selectedLeadId === l.leadId ? "active" : ""}" onclick="selectLead('${l.leadId}')">
+        <div style="display:flex; justify-content:space-between;">
+          <strong>${l.name}</strong>
+          <span class="muted-text">${l.contactCount || 0} touch(es)</span>
+        </div>
+        <div class="muted-text">${l.phone || l.leadId} • ${l.serviceInquired}</div>
+      </div>
+    `).join("");
+
+  const activeLead = SMStore.db.crm.find((l) => l.leadId === state.selectedLeadId);
+  const det = document.getElementById("crmDetailPane");
+  if (!activeLead) {
+    det.innerHTML = `<div class="empty-state">${t("selectLeadHint")}</div>`;
+    return;
+  }
+
+  const canChooseNoResponse = Number(activeLead.contactCount || 0) >= 3;
+  det.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">
+      <div>
+        <span class="tiny-label">${activeLead.source} • ${activeLead.serviceInquired}</span>
+        <h2 style="margin:4px 0;">${activeLead.name}</h2>
+        <div class="muted-text">Account Manager: <strong>${activeLead.accountManager}</strong> • Contacts: <strong>${activeLead.contactCount || 0}</strong></div>
+      </div>
+      <span class="status-chip chip-slate">${activeLead.stage}</span>
+    </div>
+
+    <div class="phone-hero-card">${activeLead.phone || "No phone yet (" + activeLead.leadId + ")"}</div>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin:14px 0;">
+      <button class="btn btn-primary btn-sm" onclick="logFollowUp('${activeLead.leadId}', 'WhatsApp')">+ Log WhatsApp</button>
+      <button class="btn btn-primary btn-sm" onclick="logFollowUp('${activeLead.leadId}', 'Call')">+ Log Call</button>
+      <button class="btn btn-outline btn-sm" onclick="logFollowUp('${activeLead.leadId}', 'In-person')">+ Log Tour/Visit</button>
+      <button class="btn btn-outline btn-sm" onclick="openEditLeadPhone('${activeLead.leadId}')">✎ Add/Edit Phone</button>
+    </div>
+
+    <div class="hairline"></div>
+
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <button class="btn btn-success-soft" onclick="markLeadWon('${activeLead.leadId}')">✓ Deal Won</button>
+      <button class="btn btn-danger-soft" onclick="openMarkLostModal('${activeLead.leadId}')">✕ Mark Lost (${canChooseNoResponse ? "3+ reached" : "Need 3 touches for No Response"})</button>
+      ${activeLead.serviceInquired === "Virtual Office" ? `<button class="btn btn-outline" onclick="openVirtualOfficeModal('${activeLead.leadId}')">📄 Generate Contract PDF</button>` : ""}
+    </div>
+  `;
+}
+
+window.selectLead = (id) => { state.selectedLeadId = id; renderCRM(); };
+
+window.logFollowUp = (leadId, method) => {
+  const lead = SMStore.db.crm.find((l) => l.leadId === leadId);
+  if (!lead) return;
+  SMStore.upsert("CRM", "crm", "leadId", {
+    ...lead,
+    contactCount: Number(lead.contactCount || 0) + 1,
+    lastContactedAt: new Date().toISOString(),
+    lastContactMethod: method
+  });
+  renderCRM();
+  showToast(`Logged ${method} follow-up (Turns Green!)`);
+};
+
+window.markLeadWon = (leadId) => {
+  const lead = SMStore.db.crm.find((l) => l.leadId === leadId);
+  if (!lead) return;
+  SMStore.upsert("CRM", "crm", "leadId", { ...lead, stage: "WON" });
+  renderAll();
+  showToast(`Marked ${lead.name} as WON!`);
+};
+
+window.openEditLeadPhone = (leadId) => {
+  const lead = SMStore.db.crm.find((l) => l.leadId === leadId);
+  openModal("Add / Update Phone", `
+    <label class="field-label">Phone Number</label>
+    <input type="tel" id="updLeadPhone" class="field-input" value="${lead.phone || ""}" placeholder="010..." />
+    <button class="btn btn-primary" style="margin-top:12px;" id="saveLeadPhoneBtn">Save</button>
+  `);
+  document.getElementById("saveLeadPhoneBtn").onclick = () => {
+    const ph = normalizePhone(document.getElementById("updLeadPhone").value);
+    SMStore.upsert("CRM", "crm", "leadId", { ...lead, phone: ph, clientId: ph || lead.leadId });
+    closeModal();
+    renderCRM();
+  };
+};
+
+window.openMarkLostModal = (leadId) => {
+  const lead = SMStore.db.crm.find((l) => l.leadId === leadId);
+  const canNoResp = Number(lead.contactCount || 0) >= 3;
+  openModal(`Mark Lost — ${lead.name}`, `
+    <label class="field-label">Reason *</label>
+    <select id="lostReasonSel" class="field-input" style="margin-bottom:12px;">
+      <option value="">Select reason...</option>
+      <option value="NO_RESPONSE" ${!canNoResp ? "disabled" : ""}>No response ${!canNoResp ? "(Locked: requires 3+ contacts)" : ""}</option>
+      <option value="NOT_GOOD_FIT">Not a good fit (Must explain what they needed)</option>
+      <option value="OTHER">Other (Must write reason)</option>
+    </select>
+    <label class="field-label">Details / Explanation *</label>
+    <textarea id="lostDetailsInp" class="field-input" rows="3" placeholder="Explain what they needed or why lost..."></textarea>
+    <button class="btn btn-danger-soft" style="margin-top:12px;" id="confirmLostBtn">Confirm Lost</button>
+  `);
+  document.getElementById("confirmLostBtn").onclick = () => {
+    const reason = document.getElementById("lostReasonSel").value;
+    const details = document.getElementById("lostDetailsInp").value.trim();
+    if (!reason) return showToast("Select a lost reason.");
+    if ((reason === "NOT_GOOD_FIT" || reason === "OTHER") && details.length < 3) {
+      return showToast("Please write details explaining why (mandatory).");
+    }
+    SMStore.upsert("CRM", "crm", "leadId", { ...lead, stage: "LOST", lostReason: reason, lostDetails: details });
+    closeModal();
+    renderAll();
+  };
+};
+
+function openNewLeadModal() {
+  openModal("New CRM Prospect / Lead", `
+    <div class="form-grid">
+      <div>
+        <label class="field-label">Name *</label>
+        <input type="text" id="nlName" class="field-input" />
+      </div>
+      <div>
+        <label class="field-label">Phone (Optional if DM only)</label>
+        <input type="tel" id="nlPhone" class="field-input" placeholder="010..." />
+      </div>
+      <div>
+        <label class="field-label">First Contact Source *</label>
+        <select id="nlSource" class="field-input">
+          <option value="WhatsApp">WhatsApp</option>
+          <option value="Instagram">Instagram</option>
+          <option value="Facebook">Facebook</option>
+          <option value="Referral">Friend / Referral</option>
+          <option value="Walk-in">Walk-in / Tour</option>
+          <option value="Google Maps">Google Maps</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Service Inquired *</label>
+        <select id="nlService" class="field-input">
+          <option value="Common Space">Common Space</option>
+          <option value="Private Office">Private Office (8k+ EGP)</option>
+          <option value="Virtual Office">Virtual Office (3500 EGP/yr)</option>
+          <option value="Meeting Room">Meeting Room</option>
+          <option value="Classroom">Classroom</option>
+          <option value="Auditorium">Auditorium</option>
+        </select>
+      </div>
+      <div class="form-full">
+        <label class="field-label">Account Manager / Point of Contact *</label>
+        <input type="text" id="nlManager" class="field-input" value="${getStaffName()}" placeholder="Who spoke to them?" />
+      </div>
+      <div class="form-full">
+        <button class="btn btn-primary" id="saveNewLeadBtn">Create Lead</button>
+      </div>
+    </div>
+  `);
+  document.getElementById("saveNewLeadBtn").onclick = () => {
+    const name = document.getElementById("nlName").value.trim();
+    const phone = normalizePhone(document.getElementById("nlPhone").value);
+    const mgr = document.getElementById("nlManager").value.trim();
+    if (!name || !mgr) return showToast("Name and Account Manager are required.");
+    const leadId = genId("LEAD");
+    SMStore.upsert("CRM", "crm", "leadId", {
+      leadId,
+      createdAt: new Date().toISOString(),
+      name,
+      phone,
+      clientId: phone || leadId,
+      source: document.getElementById("nlSource").value,
+      serviceInquired: document.getElementById("nlService").value,
+      stage: "ONGOING",
+      contactCount: 1,
+      lastContactedAt: new Date().toISOString(),
+      lastContactMethod: document.getElementById("nlSource").value,
+      lostReason: "",
+      lostDetails: "",
+      accountManager: mgr,
+      notes: ""
+    });
+    state.selectedLeadId = leadId;
+    closeModal();
+    renderCRM();
+  };
+}
+
+function openVirtualOfficeModal(linkedLeadId = "") {
+  const lead = linkedLeadId ? SMStore.db.crm.find((l) => l.leadId === linkedLeadId) : null;
+  const daysAr = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+  const d = new Date();
+  const nextYear = new Date(d);
+  nextYear.setFullYear(nextYear.getFullYear() + 1);
+  const fmtSlash = (dt) => `${dt.getDate()}/${dt.getMonth() + 1}/${dt.getFullYear()}`;
+
+  openModal("Virtual Office Contract (شركة فكر PDF)", `
+    <div class="form-grid">
+      <div>
+        <label class="field-label">Day (Arabic)</label>
+        <input type="text" id="voDay" class="field-input" value="${daysAr[d.getDay()]}" />
+      </div>
+      <div>
+        <label class="field-label">Contract Date</label>
+        <input type="text" id="voDate" class="field-input" value="${fmtSlash(d)}" />
+      </div>
+      <div>
+        <label class="field-label">Trade Name (الاسم التجاري) *</label>
+        <input type="text" id="voTrade" class="field-input" placeholder="e.g. تكنولوجي للتوريدات" />
+      </div>
+      <div>
+        <label class="field-label">Activity (النشاط التجاري) *</label>
+        <input type="text" id="voActivity" class="field-input" placeholder="e.g. التوريدات العمومية" />
+      </div>
+      <div>
+        <label class="field-label">Client Rep Name (يمثلها السيد/) *</label>
+        <input type="text" id="voRep" class="field-input" value="${lead?.name || ""}" />
+      </div>
+      <div>
+        <label class="field-label">National ID / Passport *</label>
+        <input type="text" id="voId" class="field-input" placeholder="14-digit ID or Passport" />
+      </div>
+      <div>
+        <label class="field-label">Office #</label>
+        <input type="text" id="voOffice" class="field-input" value="2" />
+      </div>
+      <div>
+        <label class="field-label">Annual Rent (EGP)</label>
+        <input type="number" id="voRent" class="field-input" value="3500" />
+      </div>
+      <div>
+        <label class="field-label">Start Date</label>
+        <input type="text" id="voStart" class="field-input" value="${fmtSlash(d)}" />
+      </div>
+      <div>
+        <label class="field-label">End Date</label>
+        <input type="text" id="voEnd" class="field-input" value="${fmtSlash(nextYear)}" />
+      </div>
+      <div>
+        <label class="field-label">Services Fee (EGP)</label>
+        <input type="number" id="voServices" class="field-input" value="0" />
+      </div>
+      <div>
+        <label class="field-label">Security Deposit (EGP)</label>
+        <input type="number" id="voDeposit" class="field-input" value="0" />
+      </div>
+      <div class="form-full">
+        <button class="btn btn-primary" id="generateVoPdfBtn">Save &amp; Download Ready PDF</button>
+      </div>
+    </div>
+  `);
+
+  document.getElementById("generateVoPdfBtn").onclick = async () => {
+    const rec = {
+      contractId: genId("VO"),
+      createdAt: new Date().toISOString(),
+      dayNameAr: document.getElementById("voDay").value,
+      contractDate: document.getElementById("voDate").value,
+      startDate: document.getElementById("voStart").value,
+      endDate: document.getElementById("voEnd").value,
+      officeNumber: document.getElementById("voOffice").value,
+      tradeName: document.getElementById("voTrade").value.trim(),
+      commercialActivity: document.getElementById("voActivity").value.trim(),
+      repName: document.getElementById("voRep").value.trim(),
+      nationalIdOrPassport: document.getElementById("voId").value.trim(),
+      annualRent: document.getElementById("voRent").value,
+      servicesFee: document.getElementById("voServices").value,
+      securityDeposit: document.getElementById("voDeposit").value,
+      staffName: getStaffName() || "Staff",
+      linkedLeadId
+    };
+    if (!rec.tradeName || !rec.repName || !rec.nationalIdOrPassport) {
+      return showToast("Trade Name, Representative Name, and ID/Passport are required.");
+    }
+    SMStore.upsert("CONTRACTS", "contracts", "contractId", rec);
+    closeModal();
+    await SMContractPDF.downloadPdf(rec);
+    renderCRM();
+    showToast("Contract PDF downloaded & logged!");
+  };
+}
+
+/* ---------------- Tab 4: Calendar & Bookings ---------------- */
+function renderCalendar() {
+  const y = state.calYear;
+  const m = state.calMonth;
+  const firstDay = new Date(y, m, 1);
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  document.getElementById("calMonthLabel").textContent = `${monthNames[m]} ${y}`;
+
+  const grid = document.getElementById("calMonthGrid");
+  const heads = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="cal-day-head">${d}</div>`).join("");
+  let cells = "";
+  for (let i = 0; i < firstDay.getDay(); i++) cells += `<div></div>`;
+
+  const today = todayISO();
+  for (let day = 1; day <= daysInMonth; day++) {
+    const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const dayBookings = SMStore.db.calendar.filter((b) => b.date === iso && b.status !== "CANCELLED");
+    cells += `
+      <div class="cal-cell ${iso === today ? "today" : ""}" onclick="openNewBookingModal('${iso}')">
+        <strong>${day}</strong>
+        ${dayBookings.map((b) => `<span class="cal-dot-tag">${b.startTime} ${b.space}</span>`).join("")}
+      </div>
+    `;
+  }
+  grid.innerHTML = heads + cells;
+
+  const upcoming = SMStore.db.calendar
+    .filter((b) => b.status !== "CANCELLED" && b.date >= today)
+    .sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime));
+
+  document.getElementById("upcomingBookingsList").innerHTML = upcoming.length === 0
+    ? `<div class="empty-state">No upcoming bookings.</div>`
+    : upcoming.map((b) => `
+      <div class="clean-row">
+        <div>
+          <div class="clean-row-main">${b.space} — ${b.clientName} (${b.clientPhone})</div>
+          <div class="clean-row-sub">${b.date} • ${b.startTime}–${b.endTime} • Total: ${b.totalPrice} EGP • Deposit: ${b.depositPaid || 0} EGP</div>
+        </div>
+        <span class="status-chip chip-green">${b.status}</span>
+      </div>
+    `).join("");
+}
+
+function openNewBookingModal(prefillDate = todayISO()) {
+  openModal("New Reservation (Syncs to Google Calendar)", `
+    <div class="form-grid">
+      <div>
+        <label class="field-label">Space *</label>
+        <select id="bkSpace" class="field-input">
+          <option value="MEETING_ROOM">Meeting Room (100/200 hr)</option>
+          <option value="CLASSROOM">Classroom (100/200 hr)</option>
+          <option value="AUDITORIUM">Auditorium Full Common (300/hr, 50% Deposit)</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Date *</label>
+        <input type="date" id="bkDate" class="field-input" value="${prefillDate}" />
+      </div>
+      <div>
+        <label class="field-label">Start Time *</label>
+        <input type="time" id="bkStart" class="field-input" value="14:00" />
+      </div>
+      <div>
+        <label class="field-label">End Time *</label>
+        <input type="time" id="bkEnd" class="field-input" value="16:00" />
+      </div>
+      <div>
+        <label class="field-label">Client Name *</label>
+        <input type="text" id="bkName" class="field-input" />
+      </div>
+      <div>
+        <label class="field-label">Phone *</label>
+        <input type="tel" id="bkPhone" class="field-input" placeholder="010..." />
+      </div>
+      <div>
+        <label class="field-label">Group Size</label>
+        <input type="number" id="bkGroup" class="field-input" value="5" />
+      </div>
+      <div>
+        <label class="field-label">Total Price (EGP)</label>
+        <input type="number" id="bkTotal" class="field-input" value="200" />
+      </div>
+      <div class="form-full">
+        <label class="field-label">Deposit Status</label>
+        <select id="bkDepositStatus" class="field-input">
+          <option value="NONE">No Deposit Paid Yet</option>
+          <option value="PAID">Deposit Received &amp; Confirmed by Employee</option>
+        </select>
+      </div>
+      <div id="bkDepositWrap" class="form-grid form-full hidden" style="padding:12px; background:var(--ivory); border-radius:8px;">
+        <div>
+          <label class="field-label">Deposit Amount (EGP) *</label>
+          <input type="number" id="bkDepositAmt" class="field-input" value="100" />
+        </div>
+        <div>
+          <label class="field-label">Deposit Method *</label>
+          <select id="bkDepositMethod" class="field-input">
+            <option value="CASH">Cash</option>
+            <option value="INSTAPAY">InstaPay</option>
+            <option value="VODAFONE_CASH">Vodafone Cash</option>
+          </select>
+        </div>
+        <div class="form-full" style="display:flex; gap:8px; align-items:center;">
+          <input type="checkbox" id="bkDepositConfirm" />
+          <label for="bkDepositConfirm" style="font-weight:700;">I confirm the deposit money was physically/digitally received</label>
+        </div>
+      </div>
+      <div class="form-full">
+        <label class="field-label">Notes</label>
+        <input type="text" id="bkNotes" class="field-input" placeholder="TV screen, boards, chairs..." />
+      </div>
+      <div class="form-full">
+        <button class="btn btn-primary" id="saveBookingBtn">Save Reservation &amp; Sync Calendar</button>
+      </div>
+    </div>
+  `);
+
+  document.getElementById("bkDepositStatus").addEventListener("change", (e) => {
+    document.getElementById("bkDepositWrap").classList.toggle("hidden", e.target.value !== "PAID");
+  });
+
+  document.getElementById("saveBookingBtn").onclick = () => {
+    const clientName = document.getElementById("bkName").value.trim();
+    const clientPhone = normalizePhone(document.getElementById("bkPhone").value);
+    const staff = getStaffName() || "Reception";
+    if (!clientName || !clientPhone) return showToast("Client name and phone are required.");
+
+    const hasDep = document.getElementById("bkDepositStatus").value === "PAID";
+    let depositPaid = 0;
+    let depositMethod = "";
+    if (hasDep) {
+      if (!document.getElementById("bkDepositConfirm").checked) {
+        return showToast("Employee confirmation checkbox is required before logging deposit.");
+      }
+      depositPaid = Number(document.getElementById("bkDepositAmt").value || 0);
+      depositMethod = document.getElementById("bkDepositMethod").value;
+    }
+
+    const booking = {
+      bookingId: genId("BK"),
+      space: document.getElementById("bkSpace").value,
+      date: document.getElementById("bkDate").value,
+      startTime: document.getElementById("bkStart").value,
+      endTime: document.getElementById("bkEnd").value,
+      groupSize: Number(document.getElementById("bkGroup").value || 1),
+      clientName,
+      clientPhone,
+      totalPrice: Number(document.getElementById("bkTotal").value || 0),
+      depositPaid,
+      depositMethod,
+      depositConfirmedBy: hasDep ? staff : "",
+      depositConfirmedAt: hasDep ? new Date().toISOString() : "",
+      status: "CONFIRMED",
+      googleEventId: "",
+      notes: document.getElementById("bkNotes").value.trim(),
+      staffName: staff
+    };
+
+    SMStore.upsert("CALENDAR", "calendar", "bookingId", booking);
+
+    if (hasDep && depositPaid > 0) {
+      SMStore.upsert("ACCOUNTING", "accounting", "txId", {
+        txId: genId("TX"),
+        timestamp: new Date().toISOString(),
+        date: todayISO(),
+        type: "IN",
+        category: "Deposit",
+        amount: depositPaid,
+        method: depositMethod,
+        details: `Deposit for ${booking.space} (${booking.date}) - ${clientName}`,
+        linkedClientId: clientPhone,
+        linkedRefId: booking.bookingId,
+        staffName: staff
+      });
+    }
+
+    closeModal();
+    renderAll();
+    showToast("Reservation saved & queued for Google Calendar!");
+  };
+}
+
+/* ---------------- Tab 5: Accounting ---------------- */
+function renderAccounting() {
+  const bals = { CASH: 0, INSTAPAY: 0, VODAFONE_CASH: 0 };
+  SMStore.db.accounting.forEach((tx) => {
+    const amt = Number(tx.amount || 0);
+    const sign = tx.type === "IN" ? 1 : -1;
+    if (bals[tx.method] !== undefined) bals[tx.method] += sign * amt;
+  });
+
+  document.getElementById("balCash").textContent = bals.CASH.toLocaleString();
+  document.getElementById("balInstapay").textContent = bals.INSTAPAY.toLocaleString();
+  document.getElementById("balVodafone").textContent = bals.VODAFONE_CASH.toLocaleString();
+  document.getElementById("balTotal").textContent = (bals.CASH + bals.INSTAPAY + bals.VODAFONE_CASH).toLocaleString();
+
+  const methodF = document.getElementById("accMethodFilter").value;
+  const dateF = document.getElementById("accDateFilter").value;
+
+  const rows = SMStore.db.accounting.filter((tx) => {
+    if (state.accTypeFilter !== "ALL" && tx.type !== state.accTypeFilter) return false;
+    if (methodF !== "ALL" && tx.method !== methodF) return false;
+    if (dateF && tx.date !== dateF) return false;
+    return true;
+  });
+
+  document.getElementById("accountingTbody").innerHTML = rows.length === 0
+    ? `<tr><td colspan="7" class="empty-state">No transactions found.</td></tr>`
+    : rows.map((tx) => `
+      <tr>
+        <td>${tx.date}</td>
+        <td><span class="status-chip ${tx.type === "IN" ? "chip-green" : "chip-red"}">${tx.type}</span></td>
+        <td>${tx.category}</td>
+        <td>${tx.method}</td>
+        <td><strong>${Number(tx.amount).toLocaleString()} EGP</strong></td>
+        <td title="${tx.details || ""}">${tx.details || "—"}</td>
+        <td>${tx.staffName || "—"}</td>
+      </tr>
+    `).join("");
+}
+
+function openTransactionModal(type) {
+  const cats = type === "IN"
+    ? IN_CATEGORIES.map((c) => `<option value="${c.val}">${c.val} — ${c.ar}</option>`).join("")
+    : OUT_CATEGORIES.map((c) => `<option value="${c.val}">${c.val} (${c.en})</option>`).join("");
+
+  openModal(type === "IN" ? "New Money In" : "New Money Out", `
+    <div class="form-grid">
+      <div>
+        <label class="field-label">Amount (EGP) *</label>
+        <input type="number" id="txAmt" class="field-input" min="1" />
+      </div>
+      <div>
+        <label class="field-label">Payment Method *</label>
+        <select id="txMethod" class="field-input">
+          <option value="CASH">Cash Drawer</option>
+          <option value="INSTAPAY">InstaPay</option>
+          <option value="VODAFONE_CASH">Vodafone Cash</option>
+        </select>
+      </div>
+      <div class="form-full">
+        <label class="field-label">${type === "IN" ? "Source / Reason *" : "Category (Reason for Withdrawal) *"}</label>
+        <select id="txCat" class="field-input">${cats}</select>
+      </div>
+      <div class="form-full">
+        <label class="field-label" id="txDetailsLbl">More Details (Optional — Mandatory if Other / أخرى)</label>
+        <textarea id="txDetails" class="field-input" rows="2" placeholder="Details..."></textarea>
+      </div>
+      <div>
+        <label class="field-label">Link Customer Phone (Optional)</label>
+        <input type="tel" id="txClientPhone" class="field-input" placeholder="010..." />
+      </div>
+      <div>
+        <label class="field-label">Carried Out By (Staff Name) *</label>
+        <input type="text" id="txStaff" class="field-input" value="${getStaffName()}" placeholder="Mandatory..." />
+      </div>
+      <div class="form-full">
+        <button class="btn ${type === "IN" ? "btn-success-soft" : "btn-primary"}" id="saveTxBtn">Save Transaction</button>
+      </div>
+    </div>
+  `);
+
+  document.getElementById("saveTxBtn").onclick = () => {
+    const amount = Number(document.getElementById("txAmt").value || 0);
+    const category = document.getElementById("txCat").value;
+    const details = document.getElementById("txDetails").value.trim();
+    const staff = document.getElementById("txStaff").value.trim();
+
+    if (amount <= 0) return showToast("Enter a valid amount.");
+    if ((category === "أخرى" || category === "Other") && !details) {
+      return showToast("Details box is mandatory when 'Other / أخرى' is selected!");
+    }
+    if (!staff) return showToast("Please enter who carried out this transaction.");
+
+    SMStore.upsert("ACCOUNTING", "accounting", "txId", {
+      txId: genId("TX"),
+      timestamp: new Date().toISOString(),
+      date: todayISO(),
+      type,
+      category,
+      amount,
+      method: document.getElementById("txMethod").value,
+      details,
+      linkedClientId: normalizePhone(document.getElementById("txClientPhone").value),
+      linkedRefId: "",
+      staffName: staff
+    });
+    closeModal();
+    renderAll();
+    showToast(`${type} recorded: ${amount} EGP`);
+  };
+}
+
+/* ---------------- Notifications & 8-Hour Reservation Reminders ---------------- */
+function renderNotifications() {
+  const today = todayISO();
+  const upcoming = SMStore.db.calendar.filter((b) => b.status !== "CANCELLED" && b.date >= today);
+  const custom = SMStore.db.reminders || [];
+
+  const items = [];
+  upcoming.forEach((b) => {
+    items.push({
+      title: `📅 Upcoming ${b.space}: ${b.clientName}`,
+      sub: `${b.date} at ${b.startTime} (${b.clientPhone}) — Double-check so we don't double-book!`
+    });
+  });
+  custom.forEach((r) => {
+    items.push({ title: `🔔 ${r.title}`, sub: r.note || "" });
+  });
+
+  const countEl = document.getElementById("notifCount");
+  countEl.textContent = items.length;
+  countEl.classList.toggle("hidden", items.length === 0);
+
+  document.getElementById("notifList").innerHTML = items.length === 0
+    ? `<div class="muted-text">No pending reminders.</div>`
+    : items.map((it) => `<div class="notif-item"><strong>${it.title}</strong><div class="muted-text">${it.sub}</div></div>`).join("");
+
+  // 8-hour recurring toast alert if upcoming bookings exist
+  const lastAlert = Number(localStorage.getItem("sm_last_8hr_alert") || 0);
+  const eightHours = 8 * 60 * 60 * 1000;
+  if (upcoming.length > 0 && Date.now() - lastAlert > eightHours) {
+    localStorage.setItem("sm_last_8hr_alert", String(Date.now()));
+    showToast(`🔔 Reminder: ${upcoming.length} upcoming reservation(s) — check Calendar!`);
+  }
+}
+
+function openAddReminderModal() {
+  openModal("Add Staff Reminder", `
+    <label class="field-label">Who / What to follow up *</label>
+    <input type="text" id="remTitle" class="field-input" placeholder="e.g. Call Ahmed about Meeting Room" />
+    <label class="field-label" style="margin-top:10px;">Note</label>
+    <input type="text" id="remNote" class="field-input" placeholder="Optional details..." />
+    <button class="btn btn-primary" style="margin-top:14px;" id="saveRemBtn">Save Reminder</button>
+  `);
+  document.getElementById("saveRemBtn").onclick = () => {
+    const title = document.getElementById("remTitle").value.trim();
+    if (!title) return;
+    SMStore.db.reminders.unshift({ id: genId("REM"), title, note: document.getElementById("remNote").value.trim() });
+    SMStore.saveDB();
+    closeModal();
+    renderNotifications();
+  };
+}
+
+/* ---------------- Connection Settings & Ctrl+K ---------------- */
+function openSettingsModal() {
+  openModal("Google Sheets Connection Settings", `
+    <p class="muted-text">Paste your Google Apps Script Web App URL and secret PIN once on each device.</p>
+    <label class="field-label" style="margin-top:10px;">Apps Script Web App URL (/exec) *</label>
+    <input type="url" id="cfgUrl" class="field-input" value="${SMStore.cfg.webAppUrl || ""}" placeholder="https://script.google.com/macros/s/.../exec" />
+    <label class="field-label" style="margin-top:10px;">Secret PIN *</label>
+    <input type="password" id="cfgPin" class="field-input" value="${SMStore.cfg.pin || ""}" placeholder="e.g. 1234" />
+    <div style="display:flex; gap:10px; margin-top:16px;">
+      <button class="btn btn-primary" id="saveCfgBtn">Connect &amp; Sync Now</button>
+    </div>
+  `);
+  document.getElementById("saveCfgBtn").onclick = async () => {
+    SMStore.saveCfg(document.getElementById("cfgUrl").value, document.getElementById("cfgPin").value);
+    closeModal();
+    const ok = await SMStore.pullAll(() => renderAll());
+    showToast(ok ? "Connected & synced with Google Sheets!" : "Saved! Will sync when online / valid PIN.");
+  };
+}
+
+function openQuickJumpModal() {
+  openModal("Quick Jump (Ctrl + K)", `
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+      <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('overview')">Overview</button>
+      <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('live')">Live &amp; Activity</button>
+      <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('crm')">Sales / CRM</button>
+      <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('calendar')">Calendar</button>
+      <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('accounting')">Accounting</button>
+    </div>
+    <button class="btn btn-primary btn-sm" onclick="closeModal();switchTab('live');openCheckInModal()">+ Quick Check-In</button>
+  `);
+}
+
+/* ---------------- Master Render & Boot ---------------- */
+function renderAll() {
+  renderOverview();
+  if (state.activeTab === "live") renderLive();
+  renderCRM();
+  renderCalendar();
+  renderAccounting();
+  renderNotifications();
+  SMStore.updateSyncBadge();
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  applyLanguage(window.currentLang);
+
+  const staffInp = document.getElementById("globalStaffName");
+  staffInp.value = localStorage.getItem("sm_staff_name") || "";
+  staffInp.addEventListener("input", () => localStorage.setItem("sm_staff_name", staffInp.value));
+
+  document.getElementById("shiftDatePicker").value = todayISO();
+
+  // Navigation
+  document.querySelectorAll(".nav-tab").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+  // Overview Listeners
+  document.querySelectorAll("#overviewPeriods .period-chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#overviewPeriods .period-chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.overviewPeriod = c.dataset.period;
+      document.getElementById("overviewCustomRange").classList.toggle("hidden", state.overviewPeriod !== "custom");
+      renderOverview();
+    });
+  });
+  ["ovFromDate", "ovToDate", "shiftDatePicker"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", renderOverview);
+  });
+  document.getElementById("startDayBtn").onclick = handleStartDay;
+  document.getElementById("editDayBtn").onclick = openEditDayModal;
+  document.getElementById("endDayBtn").onclick = openEndDayModal;
+
+  // Live & Activity Listeners
+  document.getElementById("newCheckInBtn").onclick = () => openCheckInModal("COMMON", null);
+  document.getElementById("liveSearchInput").addEventListener("input", (e) => handleLiveSearch(e.target.value));
+  document.querySelectorAll("[data-quick-space]").forEach((btn) => {
+    btn.addEventListener("click", () => openCheckInModal(btn.dataset.quickSpace, null));
+  });
+
+  // CRM Listeners
+  document.querySelectorAll("#crmStageTabs .period-chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#crmStageTabs .period-chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.crmStage = c.dataset.stage;
+      renderCRM();
+    });
+  });
+  document.getElementById("crmSearchInput").addEventListener("input", renderCRM);
+  document.getElementById("newLeadBtn").onclick = openNewLeadModal;
+  document.getElementById("openVirtualOfficeBtn").onclick = () => openVirtualOfficeModal("");
+
+  // Calendar Listeners
+  document.getElementById("newBookingBtn").onclick = () => openNewBookingModal(todayISO());
+  document.getElementById("calPrevMonth").onclick = () => {
+    state.calMonth--;
+    if (state.calMonth < 0) { state.calMonth = 11; state.calYear--; }
+    renderCalendar();
+  };
+  document.getElementById("calNextMonth").onclick = () => {
+    state.calMonth++;
+    if (state.calMonth > 11) { state.calMonth = 0; state.calYear++; }
+    renderCalendar();
+  };
+
+  // Accounting Listeners
+  document.getElementById("newTxInBtn").onclick = () => openTransactionModal("IN");
+  document.getElementById("newTxOutBtn").onclick = () => openTransactionModal("OUT");
+  document.querySelectorAll("#accTypeFilter .period-chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#accTypeFilter .period-chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.accTypeFilter = c.dataset.type;
+      renderAccounting();
+    });
+  });
+  document.getElementById("accMethodFilter").addEventListener("change", renderAccounting);
+  document.getElementById("accDateFilter").addEventListener("change", renderAccounting);
+  document.getElementById("accClearDate").onclick = () => {
+    document.getElementById("accDateFilter").value = "";
+    renderAccounting();
+  };
+
+  // Topbar Utilities
+  document.getElementById("modalCloseBtn").onclick = closeModal;
+  document.getElementById("modalBackdrop").addEventListener("click", (e) => {
+    if (e.target.id === "modalBackdrop") closeModal();
+  });
+  document.getElementById("settingsBtn").onclick = openSettingsModal;
+  document.getElementById("syncBtn").onclick = () => SMStore.pullAll(() => { renderAll(); showToast("Synced with Google Sheets!"); });
+  document.getElementById("langToggleBtn").onclick = () => {
+    applyLanguage(window.currentLang === "en" ? "ar" : "en");
+    renderAll();
+  };
+  document.getElementById("notifBtn").onclick = () => document.getElementById("notifDropdown").classList.toggle("hidden");
+  document.getElementById("addReminderBtn").onclick = openAddReminderModal;
+  document.getElementById("quickJumpBtn").onclick = openQuickJumpModal;
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      openQuickJumpModal();
+    }
+  });
+
+  renderAll();
+
+  if (!SMStore.isConfigured()) {
+    openSettingsModal();
+  } else {
+    SMStore.pullAll(() => renderAll());
+  }
+
+  // Keep Reception PC and Founder's phone identical (every 20s) + 8-hour reminders check
+  setInterval(() => {
+    if (SMStore.isConfigured()) SMStore.pullAll(() => renderAll());
+    renderNotifications();
+  }, 20000);
+});
