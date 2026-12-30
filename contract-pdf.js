@@ -1,6 +1,7 @@
 /**
- * S&M Coworking Space — Virtual Office Legal Contract PDF Generator
- * Exact legal text matching شركة فكر لإدارة الأصول العقارية template.
+ * S&M Coworking Space — Virtual Office Arabic Legal Contract PDF Generator
+ * Fixes blank-page capture by rendering in-viewport & awaiting font readiness.
+ * Exact legal wording matching شركة فكر لإدارة الأصول العقارية 3-page PDF.
  */
 window.SMContractPDF = {
   buildHtml(data) {
@@ -15,14 +16,15 @@ window.SMContractPDF = {
     const officeNumber = esc(data.officeNumber || "2");
     const tradeName = esc(data.tradeName || "........................");
     const commercialActivity = esc(data.commercialActivity || "........................");
+    const officeActivity = esc(data.officeActivity || data.commercialActivity || "........................");
     const repName = esc(data.repName || "........................");
     const nationalIdOrPassport = esc(data.nationalIdOrPassport || "........................");
-    const annualRent = esc(data.annualRent || "3500");
+    const annualRent = esc(data.annualRent ?? "3500");
     const servicesFee = esc(data.servicesFee ?? "0");
     const securityDeposit = esc(data.securityDeposit ?? "0");
 
     return `
-      <div dir="rtl" lang="ar" style="font-family: 'Amiri', 'Cairo', serif; color:#111; line-height:1.75; font-size:13.5px; padding:26px 36px; background:#fff;">
+      <div id="contractPrintRoot" dir="rtl" lang="ar" style="font-family: 'Amiri', 'Cairo', serif; color:#000000; line-height:1.72; font-size:13.5px; padding:24px 36px; background:#ffffff; width:794px; box-sizing:border-box;">
         <div style="text-align:center; margin-bottom:14px;">
           <div style="font-size:24px; font-weight:700;">شركة فِكر</div>
           <div style="font-size:13px;">لإدارة الأصول العقارية</div>
@@ -62,12 +64,13 @@ window.SMContractPDF = {
         يُعد التمهيد أعلاه وجميع ملاحق هذا العقد جزءاً لا يتجزأ منه ومكملاً ومفسراً لأحكامه.</p>
 
         <p style="margin:6px 0;"><b>البند الثاني:</b><br/>
-        بموجب هذا العقد، يؤجر الطرف الأول إلى الطرف الثاني المكتب رقم (<b>${officeNumber}</b>) الكائن في (عقار رقم 7333 شارع محمد فخري - المقطم - القاهرة) بغرض استخدامه كمكتب لممارسة نشاط (<b>${commercialActivity}</b>) ولا يجوز للطرف الثاني تغيير النشاط إلا بموافقة كتابية من الطرف الأول.</p>
+        بموجب هذا العقد، يؤجر الطرف الأول إلى الطرف الثاني المكتب رقم (<b>${officeNumber}</b>) الكائن في (عقار رقم 7333 شارع محمد فخري - المقطم - القاهرة) بغرض استخدامه كمكتب لممارسة نشاط (<b>${officeActivity}</b>) ولا يجوز للطرف الثاني تغيير النشاط إلا بموافقة كتابية من الطرف الأول.</p>
 
         <p style="margin:6px 0;"><b>البند الثالث:</b><br/>
         يبدأ هذا العقد من تاريخ <b>${startDate}</b> وينتهي في (<b>${endDate}</b>).</p>
 
-        <div style="page-break-before: always;"></div>
+        <div class="html2pdf__page-break"></div>
+
         <p style="margin:6px 0;">
         يُجدد تلقائياً ما لم يُخطر أحد الطرفين الآخر بعدم الرغبة في التجديد قبل (72) ساعة للعقود الشهرية أو (7) أيام للعقود نصف السنوية.<br/>
         يحق للطرف الثاني إلغاء العقد خلال سريانه بإشعار كتابي، شريطة سداد كامل الفترة المتبقية + تعويض قدره (<b>${annualRent}</b> جنيه).<br/>
@@ -103,7 +106,8 @@ window.SMContractPDF = {
         <p style="margin:6px 0;"><b>البند الثاني عشر:</b><br/>
         يتحمل الطرف الثاني مسؤولية جميع ممتلكاته داخل المكتب، ويجب عليه تأمينها بالشكل المناسب. كما يكون مسؤولاً عن تصرفات موظفيه أو المترددين عليه.</p>
 
-        <div style="page-break-before: always;"></div>
+        <div class="html2pdf__page-break"></div>
+
         <p style="margin:6px 0;"><b>البند الثالث عشر:</b><br/>
         يلتزم الطرف الأول بتوفير خدمة إنترنت مستقرة عبر شركات مرخصة، ولا يضمن مستوى معين من الأداء. ويجب على الطرف الثاني اتخاذ الإجراءات الأمنية المناسبة لحماية بياناته.</p>
 
@@ -121,7 +125,7 @@ window.SMContractPDF = {
         <p style="margin:6px 0;"><b>البند السابع عشر:</b><br/>
         حرر هذا العقد من نسختين بيد كل طرف نسخة للعمل بموجبها عند الحاجة.</p>
 
-        <div style="margin-top:34px; display:flex; flex-direction:column; gap:24px;">
+        <div style="margin-top:30px; display:flex; flex-direction:column; gap:22px; page-break-inside:avoid;">
           <div>
             <b>الطرف الأول (المؤجر)</b><br/>
             الاسم: ....................................................<br/>
@@ -150,22 +154,42 @@ window.SMContractPDF = {
   async downloadPdf(data) {
     const pad = document.getElementById("pdfRenderScratchpad");
     pad.innerHTML = this.buildHtml(data);
-    const filename = `SM_Virtual_Office_${(data.tradeName || "Contract").replace(/\s+/g, "_")}_${data.contractDate || "today"}.pdf`;
+    pad.classList.remove("hidden");
 
-    if (typeof html2pdf !== "undefined") {
-      await html2pdf().set({
-        margin: [8, 8, 8, 8],
-        filename,
-        image: { type: "jpeg", quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true },
-        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" }
-      }).from(pad).save();
-    } else {
-      const w = window.open("", "_blank");
-      w.document.write(`<html><head><title>${filename}</title></head><body>${pad.innerHTML}</body></html>`);
-      w.document.close();
-      w.print();
+    const filename = `SM_Virtual_Office_${(data.tradeName || "Contract").replace(/\s+/g, "_")}_${(data.contractDate || "today").replace(/\//g, "-")}.pdf`;
+
+    try {
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+      await new Promise((r) => setTimeout(r, 180));
+
+      const targetEl = document.getElementById("contractPrintRoot");
+      if (typeof html2pdf !== "undefined" && targetEl) {
+        await html2pdf().set({
+          margin: [6, 6, 6, 6],
+          filename,
+          image: { type: "jpeg", quality: 0.98 },
+          html2canvas: {
+            scale: 2,
+            useCORS: true,
+            backgroundColor: "#ffffff",
+            scrollX: 0,
+            scrollY: 0,
+            windowWidth: 794
+          },
+          jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+          pagebreak: { mode: ["css", "legacy"] }
+        }).from(targetEl).save();
+      } else {
+        const w = window.open("", "_blank");
+        w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${filename}</title></head><body>${pad.innerHTML}</body></html>`);
+        w.document.close();
+        w.print();
+      }
+    } finally {
+      pad.classList.add("hidden");
+      pad.innerHTML = "";
     }
-    pad.innerHTML = "";
   }
 };
