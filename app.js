@@ -1,8 +1,5 @@
 /**
- * S&M Coworking Space — Main Application Controller
- * Includes: Hard Auth Gate, 10 AM Auto-Open & Locked Shift Handover,
- * Live 3D Map + Custom/Missed Visit Entry, 1st-Visit-Only Source Rule,
- * CRM + Virtual Office PDF, Google Calendar + 8hr Reminders, and Cash Reconciliation.
+ * S&M Coworking Space — Main Application Controller (v3)
  */
 
 const DRINK_MENU = [
@@ -41,16 +38,18 @@ const state = {
   overviewPeriod: "today",
   countupPlayedOnce: false,
   selectedLeadId: null,
+  selectedContractId: null,
   crmStage: "ONGOING",
   accTypeFilter: "ALL",
   calYear: new Date().getFullYear(),
   calMonth: new Date().getMonth(),
   highlightedSessionId: null,
   currentOperator: "",
-  syncTimer: null
+  syncTimer: null,
+  bannerTimer: null
 };
 
-/* ---------------- Core Utilities ---------------- */
+/* ---------------- Core Helpers ---------------- */
 function escHtml(str) {
   return String(str ?? "").replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
@@ -74,8 +73,27 @@ function formatTimeHM(isoStr) {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function timeAgoText(isoStr) {
+  if (!isoStr) return "—";
+  const ms = Date.now() - new Date(isoStr).getTime();
+  if (isNaN(ms) || ms < 0) return "just now";
+  const mins = Math.floor(ms / 60000);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 48) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
 function genId(prefix) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+}
+
+function safeParseDrinks(drinksJson) {
+  if (Array.isArray(drinksJson)) return drinksJson;
+  try {
+    const arr = JSON.parse(drinksJson || "[]");
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
 }
 
 function showToast(msg) {
@@ -85,7 +103,30 @@ function showToast(msg) {
   el.className = "toast";
   el.textContent = msg;
   c.appendChild(el);
-  setTimeout(() => el.remove(), 4000);
+  setTimeout(() => el.remove(), 3800);
+}
+
+/* ---------------- iPhone-Style Floating Dynamic Banner ---------------- */
+function showDynamicBanner(title, sub, onClickFn) {
+  const el = document.getElementById("dynamicBanner");
+  if (!el) return;
+  document.getElementById("dynamicBannerTitle").textContent = title;
+  document.getElementById("dynamicBannerSub").textContent = sub || "";
+
+  el.classList.remove("hidden");
+  clearTimeout(state.bannerTimer);
+  state.bannerTimer = setTimeout(() => el.classList.add("hidden"), 4000);
+
+  document.getElementById("dynamicBannerClick").onclick = () => {
+    el.classList.add("hidden");
+    clearTimeout(state.bannerTimer);
+    if (typeof onClickFn === "function") onClickFn();
+  };
+  document.getElementById("dynamicBannerClose").onclick = (e) => {
+    e.stopPropagation();
+    el.classList.add("hidden");
+    clearTimeout(state.bannerTimer);
+  };
 }
 
 function openModal(title, html) {
@@ -105,7 +146,7 @@ function animateNumber(el, target, useCountUp) {
     el.textContent = Math.round(target).toLocaleString();
     return;
   }
-  const duration = 1200;
+  const duration = 1100;
   const start = performance.now();
   function tick(now) {
     const p = Math.min(1, (now - start) / duration);
@@ -116,7 +157,7 @@ function animateNumber(el, target, useCountUp) {
   requestAnimationFrame(tick);
 }
 
-/* ---------------- Day Log & Shift Management ---------------- */
+/* ---------------- Day Log, Auto 10:00 AM Open & Device Tracking ---------------- */
 function parseDayMeta(dayLog) {
   if (!dayLog || !dayLog.notes) {
     return { activeStaff: dayLog?.staffName || "", actualLoginTime: "", handovers: [], textNotes: "" };
@@ -152,12 +193,17 @@ function ensureTodayOpenDay(loggedInStaff) {
     const meta = {
       activeStaff: loggedInStaff,
       actualLoginTime: nowTimeHM(),
-      handovers: [{ type: "OPEN", staff: loggedInStaff, at: new Date().toISOString() }],
+      handovers: [{
+        type: "OPEN",
+        staff: loggedInStaff,
+        deviceId: SMStore.deviceId,
+        at: new Date().toISOString()
+      }],
       textNotes: ""
     };
     todayLog = {
       date: today,
-      startTime: "10:00", // Operating day opens logically at 10:00 AM
+      startTime: "10:00",
       endTime: "",
       expectedCash: getExpectedCashBalanceUpTo(today),
       countedCash: 0,
@@ -167,20 +213,24 @@ function ensureTodayOpenDay(loggedInStaff) {
       notes: JSON.stringify(meta)
     };
     SMStore.upsert("DAY_LOGS", "dayLogs", "date", todayLog);
-  } else if (todayLog.status === "OPEN") {
-    // Keep existing staff in charge locked unless a shift swap occurs
+  } else {
     const meta = parseDayMeta(todayLog);
-    if (!meta.activeStaff) {
-      meta.activeStaff = loggedInStaff;
-      todayLog.staffName = loggedInStaff;
+    // Record login if accessed from a DIFFERENT device not yet logged today
+    const knownDevice = meta.handovers.some((h) => h.deviceId === SMStore.deviceId);
+    if (!knownDevice && todayLog.status === "OPEN") {
+      meta.handovers.push({
+        type: "DEVICE_LOGIN",
+        staff: loggedInStaff,
+        deviceId: SMStore.deviceId,
+        at: new Date().toISOString()
+      });
       todayLog.notes = JSON.stringify(meta);
       SMStore.upsert("DAY_LOGS", "dayLogs", "date", todayLog);
     }
   }
 
-  const inCharge = getActiveStaffInCharge();
   const lbl = document.getElementById("activeStaffLabel");
-  if (lbl) lbl.textContent = inCharge;
+  if (lbl) lbl.textContent = getActiveStaffInCharge();
 }
 
 function openShiftSwapModal() {
@@ -188,12 +238,12 @@ function openShiftSwapModal() {
   const todayLog = SMStore.db.dayLogs.find((d) => d.date === today);
   const currentInCharge = getActiveStaffInCharge();
 
-  openModal(window.currentLang === "ar" ? "تبديل الوردية وتسليم العهدة" : "Swap Shift & Handover", `
-    <p class="muted-text">
+  openModal(window.currentLang === "ar" ? "تبديل الوردية" : "Swap Shift & Handover", `
+    <p class="muted-text" style="margin-top:0;">
       Currently in charge: <strong>${escHtml(currentInCharge)}</strong>.
-      Enter the incoming person's name and workspace passcode to transfer control and view the shift briefing.
+      Enter incoming staff name and passcode to transfer shift control.
     </p>
-    <div class="form-grid" style="margin-top:12px;">
+    <div class="form-grid">
       <div class="form-full">
         <label class="field-label">Incoming Staff Name *</label>
         <input type="text" id="swapIncomingName" class="field-input" placeholder="e.g. Omar / Sara" />
@@ -203,7 +253,7 @@ function openShiftSwapModal() {
         <input type="password" id="swapPinConfirm" class="field-input" placeholder="••••" />
       </div>
       <div class="form-full">
-        <button class="btn btn-primary btn-full" id="confirmSwapBtn">Confirm Handover &amp; Open Briefing</button>
+        <button class="btn btn-primary btn-full" id="confirmSwapBtn">Confirm Handover</button>
       </div>
     </div>
   `);
@@ -211,22 +261,15 @@ function openShiftSwapModal() {
   document.getElementById("confirmSwapBtn").onclick = async () => {
     const newName = document.getElementById("swapIncomingName").value.trim();
     const pin = document.getElementById("swapPinConfirm").value.trim();
-    if (!newName || !pin) return showToast("Enter incoming staff name and passcode.");
+    if (!newName || !pin) return showToast("Enter incoming name and passcode.");
 
     const res = await SMStore.verifyAndUnlock(null, pin, newName);
     if (!res.ok) return showToast(res.error || "Incorrect passcode.");
 
     state.currentOperator = newName;
     const baseLog = todayLog || {
-      date: today,
-      startTime: "10:00",
-      endTime: "",
-      expectedCash: getExpectedCashBalanceUpTo(today),
-      countedCash: 0,
-      discrepancy: 0,
-      status: "OPEN",
-      staffName: newName,
-      notes: ""
+      date: today, startTime: "10:00", endTime: "", expectedCash: getExpectedCashBalanceUpTo(today),
+      countedCash: 0, discrepancy: 0, status: "OPEN", staffName: newName, notes: ""
     };
     const meta = parseDayMeta(baseLog);
     const prevStaff = meta.activeStaff || baseLog.staffName || "Previous";
@@ -234,6 +277,7 @@ function openShiftSwapModal() {
       type: "SWAP",
       from: prevStaff,
       to: newName,
+      deviceId: SMStore.deviceId,
       at: new Date().toISOString(),
       cashAtHandover: getExpectedCashBalanceUpTo(today)
     });
@@ -246,13 +290,13 @@ function openShiftSwapModal() {
       notes: JSON.stringify(meta)
     });
 
-    // Save Handover notification alert
-    SMStore.db.reminders.unshift({
-      id: genId("HANDOVER"),
+    pushNotification({
+      id: genId("NTF"),
       title: `Shift Handover: ${prevStaff} → ${newName}`,
-      note: `Transferred at ${nowTimeHM()} • Cash Drawer: ${getExpectedCashBalanceUpTo(today).toLocaleString()} EGP`
+      note: `Drawer Cash: ${getExpectedCashBalanceUpTo(today).toLocaleString()} EGP`,
+      targetTab: "overview",
+      dueAt: new Date().toISOString()
     });
-    SMStore.saveDB();
 
     document.getElementById("activeStaffLabel").textContent = newName;
     closeModal();
@@ -270,60 +314,54 @@ function openHandoverBriefingModal(forStaff = getActiveStaffInCharge(), fromStaf
   const inToday = todayAcc.filter((t) => t.type === "IN").reduce((s, t) => s + Number(t.amount || 0), 0);
   const outToday = todayAcc.filter((t) => t.type === "OUT").reduce((s, t) => s + Number(t.amount || 0), 0);
   const cashDrawer = getExpectedCashBalanceUpTo(today);
-  const redYellowLeads = SMStore.db.crm.filter((l) => {
-    if (l.stage !== "ONGOING") return false;
-    const hrs = (Date.now() - new Date(l.lastContactedAt || l.createdAt).getTime()) / 3600000;
-    return hrs > 24;
-  });
 
   const activeRows = active.map((s) => {
     const calc = calculateSessionPrice(s, new Date());
-    const mins = Math.round((Date.now() - new Date(s.checkIn).getTime()) / 60000);
+    const mins = Math.max(0, Math.round((Date.now() - new Date(s.checkIn).getTime()) / 60000));
+    const totalOwed = calc.spaceTotal + Number(s.drinksTotal || 0);
     return `
       <tr>
         <td><strong>${escHtml(s.clientName)}</strong></td>
         <td>${escHtml(s.space)}${s.seatNumber ? " #" + escHtml(s.seatNumber) : ""}</td>
         <td>${formatTimeHM(s.checkIn)} (${Math.floor(mins / 60)}h ${mins % 60}m)</td>
-        <td><strong>${calc.spaceTotal} EGP</strong></td>
+        <td><strong>${totalOwed} EGP</strong></td>
       </tr>
     `;
   }).join("");
 
-  openModal(fromStaff ? `Shift Briefing — Welcome ${forStaff}` : `Day Briefing (${today})`, `
-    ${fromStaff ? `<div class="status-chip chip-green" style="margin-bottom:12px;">Handover from ${escHtml(fromStaff)} → ${escHtml(forStaff)}</div>` : ""}
-    <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr); gap:14px; margin-bottom:16px;">
+  openModal(fromStaff ? `Shift Briefing — ${forStaff}` : `Day Briefing (${today})`, `
+    ${fromStaff ? `<div class="status-chip chip-green" style="margin-bottom:12px;">Handover: ${escHtml(fromStaff)} → ${escHtml(forStaff)}</div>` : ""}
+    <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:14px;">
       <div>
-        <span class="tiny-label">CASH IN DRAWER</span>
-        <div class="kpi-num" style="font-size:26px;">${cashDrawer.toLocaleString()}</div> <span class="kpi-unit">EGP</span>
+        <span class="tiny-label">DRAWER CASH</span>
+        <div class="kpi-num" style="font-size:24px;">${cashDrawer.toLocaleString()}</div> <span class="kpi-unit">EGP</span>
       </div>
       <div>
         <span class="tiny-label">TODAY IN / OUT</span>
-        <div class="kpi-num" style="font-size:26px;">+${inToday.toLocaleString()}</div>
+        <div class="kpi-num" style="font-size:24px;">+${inToday.toLocaleString()}</div>
         <div class="muted-text">Out: -${outToday.toLocaleString()} EGP</div>
       </div>
       <div>
         <span class="tiny-label">CLOSED / ACTIVE</span>
-        <div class="kpi-num" style="font-size:26px;">${todayClosed.length} / ${active.length}</div>
-        <div class="muted-text">${redYellowLeads.length} CRM leads waiting</div>
+        <div class="kpi-num" style="font-size:24px;">${todayClosed.length} / ${active.length}</div>
       </div>
     </div>
-
-    <div class="hairline" style="margin:14px 0;"></div>
-    <span class="tiny-label" style="margin-bottom:8px;">WHO IS HERE RIGHT NOW &amp; OWED SO FAR</span>
+    <div class="hairline" style="margin:12px 0;"></div>
+    <span class="tiny-label" style="margin-bottom:6px;">ACTIVE CLIENTS &amp; OWED SO FAR</span>
     ${active.length === 0
-      ? `<div class="muted-text" style="padding:10px 0;">No active clients currently checked in.</div>`
+      ? `<div class="muted-text">No active clients checked in right now.</div>`
       : `<div class="table-wrap"><table class="clean-table">
           <thead><tr><th>Client</th><th>Space</th><th>Since</th><th>Owed</th></tr></thead>
           <tbody>${activeRows}</tbody>
         </table></div>`
     }
-    <div style="margin-top:18px; display:flex; justify-content:flex-end;">
-      <button class="btn btn-primary" onclick="closeModal()">Got It</button>
+    <div style="margin-top:16px; display:flex; justify-content:flex-end;">
+      <button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>
     </div>
   `);
 }
 
-/* ---------------- Pricing Engine (Exact Rules + 10 PM Overnight Split) ---------------- */
+/* ---------------- Pricing Engine (No Upstairs, 15m Rule, 10 PM Overnight Split) ---------------- */
 function calcBillableHours(minutes) {
   if (minutes <= 60) return 1;
   const fullHours = Math.floor(minutes / 60);
@@ -332,7 +370,7 @@ function calcBillableHours(minutes) {
 }
 
 function priceSegment(space, hours, isStudent, groupSize) {
-  if (space === "COMMON" || space === "UPSTAIRS_STUDY") {
+  if (space === "COMMON") {
     if (isStudent) return hours >= 4 ? 100 : hours * 30;
     return hours >= 4 ? 120 : hours * 35;
   }
@@ -344,10 +382,6 @@ function priceSegment(space, hours, isStudent, groupSize) {
   return 0;
 }
 
-/**
- * Splits overnight stays at 22:00 closing boundary:
- * "as soon as it hit closing time we started counting a new day"
- */
 function calculateSessionPrice(session, checkOutDate = new Date()) {
   const start = new Date(session.checkIn);
   const end = checkOutDate > start ? checkOutDate : new Date(start.getTime() + 60000);
@@ -362,7 +396,7 @@ function calculateSessionPrice(session, checkOutDate = new Date()) {
     const h1 = calcBillableHours(mins1);
     const h2 = calcBillableHours(mins2);
     segments.push({ label: "Day 1 (Before 10 PM)", hours: h1, cost: priceSegment(session.space, h1, session.isStudent, session.groupSize) });
-    segments.push({ label: "Overnight / New Day (After 10 PM)", hours: h2, cost: priceSegment(session.space, h2, session.isStudent, session.groupSize) });
+    segments.push({ label: "New Day (After 10 PM)", hours: h2, cost: priceSegment(session.space, h2, session.isStudent, session.groupSize) });
   } else {
     const mins = Math.max(1, Math.round((end - start) / 60000));
     const h = calcBillableHours(mins);
@@ -377,6 +411,18 @@ function calculateSessionPrice(session, checkOutDate = new Date()) {
   };
 }
 
+function pickRandomFreeSeat() {
+  const occupied = new Set(
+    SMStore.db.sessions.filter((s) => s.status === "ACTIVE" && s.space === "COMMON" && s.seatNumber).map((s) => Number(s.seatNumber))
+  );
+  const free = [];
+  for (let i = 1; i <= 24; i++) {
+    if (!occupied.has(i)) free.push(i);
+  }
+  if (free.length === 0) return 1;
+  return free[Math.floor(Math.random() * free.length)];
+}
+
 /* ---------------- Tab Navigation ---------------- */
 function switchTab(tabName) {
   state.activeTab = tabName;
@@ -387,13 +433,13 @@ function switchTab(tabName) {
     if (!window.SMMap3D.initialized) {
       window.SMMap3D.init("map3dContainer", {
         onFreeClick: (space, seatNumber) => openCheckInModal(space, seatNumber),
-        onOccupiedClick: (session) => openEndSessionModal(session.sessionId)
+        onOccupiedClick: (session) => openActiveTabModal(session.sessionId)
       });
     }
     setTimeout(() => {
       window.SMMap3D.resize();
       renderLive();
-    }, 60);
+    }, 50);
   }
   renderAll();
 }
@@ -440,7 +486,9 @@ function renderOverview() {
   const uniqueCustomers = new Set(sessionsInRange.map((s) => s.clientId)).size;
   const drawerNow = getExpectedCashBalanceUpTo(todayISO());
 
-  const liveOwedTotal = activeSessions.reduce((sum, s) => sum + calculateSessionPrice(s, new Date()).spaceTotal, 0);
+  const liveSpaceOwed = activeSessions.reduce((sum, s) => sum + calculateSessionPrice(s, new Date()).spaceTotal, 0);
+  const liveDrinksOwed = activeSessions.reduce((sum, s) => sum + Number(s.drinksTotal || 0), 0);
+  const liveOwedTotal = liveSpaceOwed + liveDrinksOwed;
 
   const crmLeads = SMStore.db.crm;
   const wonCount = crmLeads.filter((l) => l.stage === "WON").length;
@@ -453,23 +501,23 @@ function renderOverview() {
   animateNumber(document.querySelector('[data-countup="ovWinRate"]'), winRate, playAnim);
   state.countupPlayedOnce = true;
 
-  document.getElementById("ovRevenueSplit").textContent = `${closedSessions.length} closed tabs • +${liveOwedTotal.toLocaleString()} EGP live`;
+  document.getElementById("ovRevenueSplit").textContent = `${closedSessions.length} closed • +${liveOwedTotal.toLocaleString()} EGP active`;
   document.getElementById("ovActiveNow").textContent = `${activeSessions.length} checked in now`;
-  document.getElementById("ovExpensesNote").textContent = `Period Net: ${(revenue - expenses).toLocaleString()} EGP (Out: ${expenses.toLocaleString()})`;
+  document.getElementById("ovExpensesNote").textContent = `Period Net: ${(revenue - expenses).toLocaleString()} EGP`;
   document.getElementById("ovCrmNote").textContent = `${wonCount} won / ${crmLeads.length} leads`;
   document.getElementById("ovLiveOwedBanner").textContent = activeSessions.length
-    ? `${activeSessions.length} active tabs running (${liveOwedTotal.toLocaleString()} EGP accrued)`
-    : "All tabs settled";
+    ? `${activeSessions.length} open tabs (${liveOwedTotal.toLocaleString()} EGP accrued)`
+    : "No active tabs";
 
-  // Funnel Dots on a Line
+  // Funnel
   const contacted = crmLeads.filter((l) => Number(l.contactCount || 0) > 0).length;
   const ongoing = crmLeads.filter((l) => l.stage === "ONGOING").length;
   const steps = [
     { val: crmLeads.length, lbl: window.currentLang === "ar" ? "عملاء محتملون" : "Leads" },
     { val: contacted, lbl: window.currentLang === "ar" ? "تم التواصل" : "Contacted" },
-    { val: ongoing, lbl: window.currentLang === "ar" ? "محادثات جارية" : "Ongoing" },
+    { val: ongoing, lbl: window.currentLang === "ar" ? "جاري" : "Ongoing" },
     { val: wonCount, lbl: window.currentLang === "ar" ? "تم الاتفاق" : "Won" },
-    { val: uniqueCustomers, lbl: window.currentLang === "ar" ? "زيارات مسجلة" : "Served" }
+    { val: uniqueCustomers, lbl: window.currentLang === "ar" ? "زيارات" : "Served" }
   ];
   document.getElementById("overviewFunnel").innerHTML = steps.map((st) => `
     <div class="funnel-step">
@@ -479,49 +527,76 @@ function renderOverview() {
     </div>
   `).join("");
 
-  // Revenue by Space + Cafeteria
+  // Space & Cafeteria Breakdown (Both Paid + Live Open Drinks!)
   const bySpace = {};
-  let drinksSum = 0;
+  let paidDrinksSum = 0;
   closedSessions.forEach((s) => {
     bySpace[s.space] = (bySpace[s.space] || 0) + Number(s.spaceTotal || 0);
-    drinksSum += Number(s.drinksTotal || 0);
+    paidDrinksSum += Number(s.drinksTotal || 0);
   });
+  const virtualOfficeRev = accInRange
+    .filter((t) => t.type === "IN" && String(t.category).includes("Virtual Office"))
+    .reduce((s, t) => s + Number(t.amount || 0), 0);
+
   const spaceRows = Object.entries(bySpace).map(([k, v]) => `
     <div class="clean-row">
       <span class="clean-row-main">${escHtml(k)}</span>
       <strong>${v.toLocaleString()} EGP</strong>
     </div>
-  `).join("") + `
+  `).join("") + (virtualOfficeRev > 0 ? `
     <div class="clean-row">
-      <span class="clean-row-main">Kitchen / Drinks</span>
-      <strong>${drinksSum.toLocaleString()} EGP</strong>
+      <span class="clean-row-main">Virtual Office Contracts</span>
+      <strong>${virtualOfficeRev.toLocaleString()} EGP</strong>
+    </div>
+  ` : "") + `
+    <div class="clean-row">
+      <div>
+        <div class="clean-row-main">Cafeteria / Kitchen (Paid)</div>
+        ${liveDrinksOwed > 0 ? `<div class="clean-row-sub">+${liveDrinksOwed.toLocaleString()} EGP on active open tabs</div>` : ""}
+      </div>
+      <strong>${paidDrinksSum.toLocaleString()} EGP</strong>
     </div>
   `;
   document.getElementById("ovSpaceBreakdown").innerHTML = spaceRows;
 
-  // Connected Operating Stream (Sessions + Accounting + Shift Handovers)
+  // Unified Activity & Multi-Device Logins Stream
   const stream = [];
-  sessionsInRange.slice(0, 12).forEach((s) => {
+  sessionsInRange.slice(0, 10).forEach((s) => {
     stream.push({
       ts: s.checkOut || s.checkIn,
-      title: s.status === "ACTIVE" ? `Checked In: ${s.clientName} (${s.space})` : `Tab Closed: ${s.clientName}`,
+      title: s.status === "ACTIVE" ? `Checked In: ${s.clientName} (${s.space})` : `Closed: ${s.clientName}`,
       sub: `${formatTimeHM(s.checkIn)}${s.checkOut ? " → " + formatTimeHM(s.checkOut) : ""} • ${s.staffName || ""}`,
       badge: s.status === "ACTIVE" ? `<span class="status-chip chip-green">LIVE</span>` : `<strong>${Number(s.finalTotal || 0).toLocaleString()} EGP</strong>`
     });
   });
+
   accInRange.filter((t) => !t.linkedRefId).slice(0, 8).forEach((tx) => {
     stream.push({
       ts: tx.timestamp,
-      title: `${tx.type === "IN" ? "Money In" : "Money Out"}: ${tx.category}`,
+      title: `${tx.type === "IN" ? "In" : "Out"}: ${tx.category}`,
       sub: `${tx.details || tx.method} • ${tx.staffName}`,
       badge: `<span class="status-chip ${tx.type === "IN" ? "chip-green" : "chip-red"}">${tx.type === "IN" ? "+" : "-"}${Number(tx.amount).toLocaleString()} EGP</span>`
     });
   });
+
+  const todayLog = SMStore.db.dayLogs.find((d) => d.date === todayISO());
+  if (todayLog) {
+    const meta = parseDayMeta(todayLog);
+    meta.handovers.forEach((h) => {
+      stream.push({
+        ts: h.at,
+        title: h.type === "SWAP" ? `Shift Swap: ${h.from} → ${h.to}` : `${h.type}: ${h.staff}`,
+        sub: h.deviceId ? `Device ${h.deviceId}` : "",
+        badge: `<span class="status-chip chip-slate">${escHtml(h.type)}</span>`
+      });
+    });
+  }
+
   stream.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
 
   document.getElementById("ovRecentActivity").innerHTML = stream.length === 0
-    ? `<div class="empty-state">No activity recorded in this period yet.</div>`
-    : stream.slice(0, 9).map((it) => `
+    ? `<div class="empty-state">No activity yet in this period.</div>`
+    : stream.slice(0, 8).map((it) => `
       <div class="clean-row">
         <div>
           <div class="clean-row-main">${escHtml(it.title)}</div>
@@ -531,25 +606,30 @@ function renderOverview() {
       </div>
     `).join("");
 
-  // Operating Day Bar for selected date
+  // Operating Day Bar (Auto 10 AM open)
   const shiftDate = document.getElementById("shiftDatePicker").value || todayISO();
   const dayLog = SMStore.db.dayLogs.find((d) => d.date === shiftDate);
   const chip = document.getElementById("shiftStatusText");
   const times = document.getElementById("shiftTimesText");
-  if (!dayLog) {
-    chip.className = "status-chip chip-amber";
-    chip.textContent = "Opens 10:00 AM";
-    times.textContent = "No staff check-in recorded for this date";
+
+  if (!dayLog && shiftDate === todayISO()) {
+    chip.className = "status-chip chip-green";
+    chip.textContent = "Open (10:00 AM)";
+    times.textContent = `In charge: ${getActiveStaffInCharge()}`;
+  } else if (!dayLog) {
+    chip.className = "status-chip chip-slate";
+    chip.textContent = "No Log";
+    times.textContent = "";
   } else {
     const meta = parseDayMeta(dayLog);
     if (dayLog.status === "OPEN") {
       chip.className = "status-chip chip-green";
       chip.textContent = "Open";
-      times.textContent = `10:00 AM (Login ${meta.actualLoginTime || dayLog.startTime}) • In charge: ${meta.activeStaff || dayLog.staffName}`;
+      times.textContent = `10:00 AM • In charge: ${meta.activeStaff || dayLog.staffName}`;
     } else {
       chip.className = "status-chip chip-slate";
       chip.textContent = "Closed";
-      times.textContent = `${dayLog.startTime} → ${dayLog.endTime} • Counted Cash: ${Number(dayLog.countedCash).toLocaleString()} EGP`;
+      times.textContent = `${dayLog.startTime || "10:00"} → ${dayLog.endTime} • Drawer: ${Number(dayLog.countedCash).toLocaleString()} EGP`;
     }
   }
 }
@@ -576,7 +656,7 @@ function openEditDayModal() {
         <textarea id="edNotes" class="field-input" rows="2">${escHtml(meta.textNotes || "")}</textarea>
       </div>
       <div class="form-full">
-        <button class="btn btn-primary" id="saveEditDayBtn">Save Day Log</button>
+        <button class="btn btn-primary" id="saveEditDayBtn">Save</button>
       </div>
     </div>
   `);
@@ -602,20 +682,19 @@ function openEndDayModal() {
   const expectedCash = getExpectedCashBalanceUpTo(date);
   const existing = SMStore.db.dayLogs.find((d) => d.date === date) || { date, startTime: "10:00", staffName: getActiveStaffInCharge(), notes: "" };
 
-  openModal(`End Day & Cash Drawer Count (${date})`, `
-    ${activeCount > 0 ? `<div class="auth-error" style="margin-bottom:12px;">Note: There are still ${activeCount} active tab(s) open in Live &amp; Activity.</div>` : ""}
-    <p class="muted-text">Closing only happens when you manually End Day. Count the physical cash in the drawer; if there is any discrepancy, the system will route you to Accounting to record missing In/Out transactions first.</p>
-    <div class="form-grid" style="margin-top:12px;">
+  openModal(`End Day & Count Drawer (${date})`, `
+    ${activeCount > 0 ? `<div class="auth-error" style="margin-bottom:10px;">${activeCount} active tab(s) still open.</div>` : ""}
+    <div class="form-grid">
       <div>
-        <label class="field-label">System Expected Cash</label>
+        <label class="field-label">Expected Cash</label>
         <div class="kpi-num">${expectedCash.toLocaleString()} EGP</div>
       </div>
       <div>
-        <label class="field-label">Closing Time</label>
+        <label class="field-label">End Time</label>
         <input type="time" id="endDayTime" class="field-input" value="${nowTimeHM()}" />
       </div>
       <div class="form-full">
-        <label class="field-label">Actual Cash Counted in Drawer (EGP) *</label>
+        <label class="field-label">Actual Cash Counted (EGP) *</label>
         <input type="number" id="countedCashInput" class="field-input" placeholder="Enter exact cash counted..." />
       </div>
       <div id="discrepancyBox" class="form-full hidden"></div>
@@ -627,7 +706,7 @@ function openEndDayModal() {
 
   document.getElementById("confirmEndDayBtn").onclick = () => {
     const raw = document.getElementById("countedCashInput").value;
-    if (raw === "") return showToast("Please enter the counted cash amount.");
+    if (raw === "") return showToast("Enter counted cash amount.");
     const counted = Number(raw);
     const diff = counted - expectedCash;
 
@@ -635,11 +714,11 @@ function openEndDayModal() {
       const box = document.getElementById("discrepancyBox");
       box.classList.remove("hidden");
       box.innerHTML = `
-        <div style="padding:12px; background:var(--red-soft); border:1px solid var(--red); border-radius:8px; color:var(--red);">
-          <strong>Cannot End Day — Cash Discrepancy (${diff > 0 ? "+" : ""}${diff.toFixed(2)} EGP)</strong><br/>
-          <span style="font-size:13px;">Counted cash does not match the drawer balance. Record the missing ${diff < 0 ? "Money Out" : "Money In"} in Accounting first.</span>
-          <div style="margin-top:10px;">
-            <button class="btn btn-danger-soft btn-sm" id="goToAccountingFixBtn">Go to Accounting to Record</button>
+        <div style="padding:10px; background:var(--red-soft); border:1px solid var(--red); border-radius:8px; color:var(--red);">
+          <strong>Cannot End Day — Discrepancy (${diff > 0 ? "+" : ""}${diff.toFixed(2)} EGP)</strong><br/>
+          <span style="font-size:12.5px;">Record missing ${diff < 0 ? "Money Out" : "Money In"} in Accounting first.</span>
+          <div style="margin-top:8px;">
+            <button class="btn btn-danger-soft btn-sm" id="goToAccountingFixBtn">Go to Accounting</button>
           </div>
         </div>
       `;
@@ -666,11 +745,11 @@ function openEndDayModal() {
     });
     closeModal();
     renderOverview();
-    showToast(`Day ${date} ended cleanly with 0 discrepancy!`);
+    showToast(`Day ${date} closed.`);
   };
 }
 
-/* ---------------- Tab 2: Live & Activity + Custom / Missed Visit ---------------- */
+/* ---------------- Tab 2: Live & Activity + Mid-Session Updates ---------------- */
 function renderLive() {
   const active = SMStore.db.sessions.filter((s) => s.status === "ACTIVE");
   document.getElementById("activeCountBadge").textContent = `${active.length} Active`;
@@ -678,23 +757,24 @@ function renderLive() {
 
   const listEl = document.getElementById("activeSessionsList");
   if (active.length === 0) {
-    listEl.innerHTML = `<div class="empty-state">No clients checked in right now. Click any desk or room on the 3D map.</div>`;
+    listEl.innerHTML = `<div class="empty-state">No active tabs. Click any chair or room on the 3D map.</div>`;
     return;
   }
 
   listEl.innerHTML = active.map((s) => {
     const liveCalc = calculateSessionPrice(s, new Date());
+    const drinksTotal = Number(s.drinksTotal || 0);
     const mins = Math.max(0, Math.round((Date.now() - new Date(s.checkIn).getTime()) / 60000));
     const isHi = state.highlightedSessionId === s.sessionId;
     return `
-      <div class="active-card ${isHi ? "highlighted" : ""}" onclick="openEndSessionModal('${escHtml(s.sessionId)}')">
+      <div class="active-card ${isHi ? "highlighted" : ""}" onclick="openActiveTabModal('${escHtml(s.sessionId)}')">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <strong>${escHtml(s.clientName)}</strong>
           <span class="status-chip chip-green">${escHtml(s.space)}${s.seatNumber ? " #" + escHtml(s.seatNumber) : ""}</span>
         </div>
         <div class="muted-text" style="margin-top:4px;">
-          ${escHtml(s.clientPhone)} • In ${formatTimeHM(s.checkIn)} (${Math.floor(mins / 60)}h ${mins % 60}m) • Est: <b>${liveCalc.spaceTotal} EGP</b>
-          ${s.isStudent ? " • Student" : ""}
+          ${escHtml(s.clientPhone)} • In ${formatTimeHM(s.checkIn)} (${Math.floor(mins / 60)}h ${mins % 60}m) •
+          <b>${liveCalc.spaceTotal + drinksTotal} EGP</b>${drinksTotal > 0 ? ` (incl. ${drinksTotal} drinks)` : ""}
         </div>
       </div>
     `;
@@ -725,9 +805,9 @@ function handleLiveSearch(query) {
 
   let html = "";
   activeMatches.forEach((s) => {
-    html += `<div class="search-item" onclick="openEndSessionModal('${escHtml(s.sessionId)}')">
+    html += `<div class="search-item" onclick="openActiveTabModal('${escHtml(s.sessionId)}')">
       <div><strong>${escHtml(s.clientName)}</strong> <span class="muted-text">(${escHtml(s.clientPhone)})</span></div>
-      <span class="status-chip chip-green">End Session →</span>
+      <span class="status-chip chip-green">Open Tab →</span>
     </div>`;
   });
   clientMatches.forEach((c) => {
@@ -738,7 +818,7 @@ function handleLiveSearch(query) {
     </div>`;
   });
 
-  box.innerHTML = html || `<div class="search-item"><span class="muted-text">No match — click + New Check-In</span></div>`;
+  box.innerHTML = html || `<div class="search-item"><span class="muted-text">No match — click + Check-In</span></div>`;
   box.classList.remove("hidden");
 }
 
@@ -746,15 +826,16 @@ function openCheckInModal(defaultSpace = "COMMON", defaultSeat = null, prefillCl
   document.getElementById("liveSearchResults").classList.add("hidden");
   const activeAuditorium = SMStore.db.sessions.find((s) => s.status === "ACTIVE" && s.space === "AUDITORIUM");
   if (defaultSpace === "COMMON" && activeAuditorium) {
-    showToast("Common Area is blocked by an active Auditorium booking.");
-    defaultSpace = "UPSTAIRS_STUDY";
+    showToast("Common Area is currently in Auditorium Mode.");
   }
 
+  // Always default Common Area seat to clicked seat or random free chair 1-24
+  const resolvedSeat = defaultSpace === "COMMON" ? (defaultSeat || pickRandomFreeSeat()) : "";
   const preClient = prefillClientId ? SMStore.db.clients.find((c) => c.clientId === prefillClientId) : null;
 
   openModal(window.currentLang === "ar" ? "تسجيل دخول عميل" : "Client Check-In", `
-    <div id="referralArrivalAlert" class="hidden" style="padding:12px; background:var(--green-soft); border:1px solid var(--green); border-radius:8px; color:var(--green); margin-bottom:14px;">
-      <strong>REFERRAL OFFER AVAILABLE!</strong> Tell this client right now they get their choice of a <strong>Free 1 Hour OR Free Drink</strong> on this visit!
+    <div id="referralArrivalAlert" class="hidden" style="padding:10px; background:var(--green-soft); border:1px solid var(--green); border-radius:8px; color:var(--green); margin-bottom:12px; font-size:13px;">
+      <strong>REFERRAL GIFT ELIGIBLE:</strong> Tell this client right now they have a <strong>Free 1 Hour OR Free Drink</strong> on this visit!
     </div>
     <div class="form-grid">
       <div>
@@ -769,23 +850,22 @@ function openCheckInModal(defaultSpace = "COMMON", defaultSeat = null, prefillCl
         <label class="field-label">Space *</label>
         <select id="ciSpace" class="field-input">
           <option value="COMMON" ${defaultSpace === "COMMON" ? "selected" : ""} ${activeAuditorium ? "disabled" : ""}>Common Area (35/hr, 120 Day)</option>
-          <option value="UPSTAIRS_STUDY" ${defaultSpace === "UPSTAIRS_STUDY" ? "selected" : ""}>Upstairs Empty Office Study</option>
           <option value="MEETING_ROOM" ${defaultSpace === "MEETING_ROOM" ? "selected" : ""}>Meeting Room (100 / 200 hr)</option>
           <option value="CLASSROOM" ${defaultSpace === "CLASSROOM" ? "selected" : ""}>Classroom (100 / 200 hr)</option>
-          <option value="AUDITORIUM" ${defaultSpace === "AUDITORIUM" ? "selected" : ""}>Auditorium Full Common (300/hr)</option>
+          <option value="AUDITORIUM" ${defaultSpace === "AUDITORIUM" ? "selected" : ""}>Auditorium (300/hr)</option>
         </select>
       </div>
       <div id="ciSeatWrap">
         <label class="field-label">Seat # (1–24)</label>
-        <input type="number" id="ciSeat" class="field-input" min="1" max="24" value="${defaultSeat || 1}" />
+        <input type="number" id="ciSeat" class="field-input" min="1" max="24" value="${resolvedSeat || 1}" />
       </div>
       <div id="ciGroupWrap" class="hidden">
         <label class="field-label">Group Size (People)</label>
         <input type="number" id="ciGroup" class="field-input" min="1" value="2" />
       </div>
-      <div class="form-full" style="display:flex; align-items:center; gap:10px;">
+      <div class="form-full" style="display:flex; align-items:center; gap:8px;">
         <input type="checkbox" id="ciStudent" ${preClient?.isStudent ? "checked" : ""} />
-        <label for="ciStudent" style="font-weight:700;">Student Rate (30 EGP/hr, 100 EGP Full Day)</label>
+        <label for="ciStudent" style="font-weight:700; font-size:13px;">Student Rate (30 EGP/hr, 100 EGP Full Day)</label>
       </div>
       <div class="form-full">
         <button class="btn btn-primary btn-full" id="submitCheckInBtn">Open Tab &amp; Start Timer</button>
@@ -842,43 +922,121 @@ function openCheckInModal(defaultSpace = "COMMON", defaultSeat = null, prefillCl
     }
 
     const space = spaceSel.value;
+    const chosenSeat = space === "COMMON" ? (Number(document.getElementById("ciSeat").value) || pickRandomFreeSeat()) : "";
+
     SMStore.upsert("SESSIONS", "sessions", "sessionId", {
-      sessionId: genId("SES"),
-      date: todayISO(),
-      clientId: client.clientId,
-      clientName: name,
-      clientPhone: phone,
-      space,
-      seatNumber: space === "COMMON" ? Number(document.getElementById("ciSeat").value || 1) : "",
+      sessionId: genId("SES"), date: todayISO(), clientId: client.clientId,
+      clientName: name, clientPhone: phone, space, seatNumber: chosenSeat,
       groupSize: Number(document.getElementById("ciGroup").value || 1),
       isStudent: stuChk.checked || Boolean(client.isStudent),
-      checkIn: new Date().toISOString(),
-      checkOut: "",
-      closingSplitApplied: false,
-      billableHours: 0,
-      spaceTotal: 0,
-      drinksJson: "[]",
-      drinksTotal: 0,
-      referralRewardApplied: "",
-      discountAmount: 0,
-      discountReason: "",
-      finalTotal: 0,
-      paymentMethod: "UNPAID",
-      staffName: staff,
-      status: "ACTIVE"
+      checkIn: new Date().toISOString(), checkOut: "", closingSplitApplied: false,
+      billableHours: 0, spaceTotal: 0, drinksJson: "[]", drinksTotal: 0,
+      referralRewardApplied: "", discountAmount: 0, discountReason: "",
+      finalTotal: 0, paymentMethod: "UNPAID", staffName: staff, status: "ACTIVE"
     });
     closeModal();
     renderAll();
-    showToast(`${name} checked into ${space}.`);
+    showToast(`${name} checked into ${space}${chosenSeat ? " #" + chosenSeat : ""}.`);
   };
 }
 
 /**
- * Custom / Missed Visit Modal (Forgot to check client in, or backdating a live arrival)
+ * Active Tab Modal: Mid-Session Kitchen Drinks & Seat Updates + Checkout Button
  */
+window.openActiveTabModal = (sessionId) => {
+  document.getElementById("liveSearchResults").classList.add("hidden");
+  const session = SMStore.db.sessions.find((s) => s.sessionId === sessionId);
+  if (!session) return;
+
+  const existingDrinks = safeParseDrinks(session.drinksJson);
+  const drinkCounts = {};
+  DRINK_MENU.forEach((d) => {
+    const found = existingDrinks.find((x) => x.id === d.id);
+    drinkCounts[d.id] = found ? Number(found.qty || 0) : 0;
+  });
+
+  const calc = calculateSessionPrice(session, new Date());
+
+  openModal(`Active Tab — ${session.clientName}`, `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding:10px 12px; background:var(--ivory); border-radius:8px;">
+      <div>
+        <div><strong>${escHtml(session.space)}${session.seatNumber ? " #" + escHtml(session.seatNumber) : ""}</strong> • Since ${formatTimeHM(session.checkIn)}</div>
+        <div class="muted-text">Space accrued: <b>${calc.spaceTotal} EGP</b> (${calc.totalHours}h)</div>
+      </div>
+      <span class="status-chip chip-green">LIVE</span>
+    </div>
+
+    <label class="field-label">Update Drinks / Kitchen Items Mid-Session</label>
+    <div class="drinks-grid" style="margin-bottom:14px;">
+      ${DRINK_MENU.map((d) => `
+        <div class="drink-row">
+          <div><strong>${d.nameAr}</strong> <span class="muted-text">(${d.price})</span></div>
+          <div class="stepper">
+            <button type="button" class="step-btn" onclick="adjMidDrink('${d.id}', -1)">-</button>
+            <span id="mdq-${d.id}">${drinkCounts[d.id]}</span>
+            <button type="button" class="step-btn" onclick="adjMidDrink('${d.id}', 1)">+</button>
+          </div>
+        </div>
+      `).join("")}
+    </div>
+
+    <div class="form-grid" style="margin-bottom:14px;">
+      <div>
+        <label class="field-label">Seat # (if Common)</label>
+        <input type="number" id="midSeat" class="field-input" min="1" max="24" value="${escHtml(session.seatNumber || 1)}" ${session.space !== "COMMON" ? "disabled" : ""} />
+      </div>
+      <div style="display:flex; align-items:flex-end;">
+        <label style="display:flex; gap:8px; align-items:center; font-weight:700; font-size:13px;">
+          <input type="checkbox" id="midStudent" ${session.isStudent ? "checked" : ""} /> Student Rate
+        </label>
+      </div>
+    </div>
+
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <button class="btn btn-outline" style="flex:1;" id="saveMidTabBtn">Save &amp; Update Tab</button>
+      <button class="btn btn-success-soft" style="flex:1;" id="goCheckoutBtn">Checkout &amp; Pay →</button>
+    </div>
+  `);
+
+  window.adjMidDrink = (id, delta) => {
+    drinkCounts[id] = Math.max(0, (drinkCounts[id] || 0) + delta);
+    document.getElementById(`mdq-${id}`).textContent = drinkCounts[id];
+  };
+
+  function persistMidUpdates() {
+    const drinksList = [];
+    let drinksTotal = 0;
+    DRINK_MENU.forEach((d) => {
+      if (drinkCounts[d.id] > 0) {
+        drinksList.push({ id: d.id, name: d.nameAr, qty: drinkCounts[d.id], price: d.price });
+        drinksTotal += drinkCounts[d.id] * d.price;
+      }
+    });
+    const updated = {
+      ...session,
+      seatNumber: session.space === "COMMON" ? Number(document.getElementById("midSeat").value || session.seatNumber) : session.seatNumber,
+      isStudent: document.getElementById("midStudent").checked,
+      drinksJson: JSON.stringify(drinksList),
+      drinksTotal
+    };
+    SMStore.upsert("SESSIONS", "sessions", "sessionId", updated);
+  }
+
+  document.getElementById("saveMidTabBtn").onclick = () => {
+    persistMidUpdates();
+    closeModal();
+    renderAll();
+    showToast("Tab updated.");
+  };
+
+  document.getElementById("goCheckoutBtn").onclick = () => {
+    persistMidUpdates();
+    openEndSessionModal(sessionId);
+  };
+};
+
 function openCustomSessionModal() {
-  openModal("Custom / Missed Visit Entry", `
-    <p class="muted-text" style="margin-top:0;">Log a client who already came &amp; left (forgot to record earlier) or backdate a check-in time for someone still here.</p>
+  openModal("Custom / Missed Visit", `
     <div class="form-grid">
       <div>
         <label class="field-label">Phone Number *</label>
@@ -889,9 +1047,9 @@ function openCustomSessionModal() {
         <input type="text" id="csName" class="field-input" placeholder="Full name..." />
       </div>
       <div>
-        <label class="field-label">Entry Mode *</label>
+        <label class="field-label">Mode *</label>
         <select id="csMode" class="field-input">
-          <option value="CLOSED">Already Left (Log Completed Visit)</option>
+          <option value="CLOSED">Already Left (Completed)</option>
           <option value="ACTIVE">Still Here (Backdate Check-In)</option>
         </select>
       </div>
@@ -899,36 +1057,35 @@ function openCustomSessionModal() {
         <label class="field-label">Space *</label>
         <select id="csSpace" class="field-input">
           <option value="COMMON">Common Area (35/hr, 120 Day)</option>
-          <option value="UPSTAIRS_STUDY">Upstairs Study</option>
           <option value="MEETING_ROOM">Meeting Room (100/200 hr)</option>
           <option value="CLASSROOM">Classroom (100/200 hr)</option>
           <option value="AUDITORIUM">Auditorium (300/hr)</option>
         </select>
       </div>
       <div>
-        <label class="field-label">Visit Date *</label>
+        <label class="field-label">Date *</label>
         <input type="date" id="csDate" class="field-input" value="${todayISO()}" />
       </div>
       <div>
-        <label class="field-label">Check-In Time *</label>
+        <label class="field-label">Check-In *</label>
         <input type="time" id="csIn" class="field-input" value="14:00" />
       </div>
       <div id="csOutWrap">
-        <label class="field-label">Check-Out Time *</label>
+        <label class="field-label">Check-Out *</label>
         <input type="time" id="csOut" class="field-input" value="16:00" />
       </div>
       <div>
         <label class="field-label">Seat # / Group Size</label>
         <input type="number" id="csMetaNum" class="field-input" min="1" value="1" />
       </div>
-      <div class="form-full" style="display:flex; gap:10px; align-items:center;">
+      <div class="form-full" style="display:flex; gap:8px; align-items:center;">
         <input type="checkbox" id="csStudent" />
-        <label for="csStudent" style="font-weight:700;">Student Rate</label>
+        <label for="csStudent" style="font-weight:700; font-size:13px;">Student Rate</label>
       </div>
 
-      <div id="csClosedExtras" class="form-full" style="border-top:1px solid var(--pale-sand); padding-top:12px;">
-        <label class="field-label">Drinks (if any)</label>
-        <div class="drinks-grid" style="margin-bottom:12px;">
+      <div id="csClosedExtras" class="form-full" style="border-top:1px solid var(--pale-sand); padding-top:10px;">
+        <label class="field-label">Drinks</label>
+        <div class="drinks-grid" style="margin-bottom:10px;">
           ${DRINK_MENU.map((d) => `
             <div class="drink-row">
               <div><strong>${d.nameAr}</strong> <span class="muted-text">(${d.price})</span></div>
@@ -940,8 +1097,8 @@ function openCustomSessionModal() {
             </div>
           `).join("")}
         </div>
-        <div id="csFirstVisitSource" class="hidden" style="margin-bottom:12px;">
-          <label class="field-label">How did they find out about us? (First Visit Only) *</label>
+        <div id="csFirstVisitSource" class="hidden" style="margin-bottom:10px;">
+          <label class="field-label">How did they find us? (First Visit Only) *</label>
           <select id="csSource" class="field-input">
             <option value="">Select source...</option>
             <option value="Social Media">Social Media</option>
@@ -953,12 +1110,12 @@ function openCustomSessionModal() {
         </div>
         <div class="form-grid">
           <div>
-            <label class="field-label">Calculated + Final Total (EGP)</label>
+            <label class="field-label">Total (EGP)</label>
             <input type="number" id="csTotal" class="field-input" value="70" />
-            <div id="csCalcHint" class="muted-text" style="margin-top:3px;"></div>
+            <div id="csCalcHint" class="muted-text"></div>
           </div>
           <div>
-            <label class="field-label">Payment Method *</label>
+            <label class="field-label">Method *</label>
             <select id="csMethod" class="field-input">
               <option value="CASH">Cash</option>
               <option value="INSTAPAY">InstaPay</option>
@@ -967,13 +1124,13 @@ function openCustomSessionModal() {
           </div>
           <div id="csDiscReasonWrap" class="form-full hidden">
             <label class="field-label">Discount Reason *</label>
-            <input type="text" id="csDiscReason" class="field-input" placeholder="e.g. Student discount, Agreed adjustment..." />
+            <input type="text" id="csDiscReason" class="field-input" />
           </div>
         </div>
       </div>
 
       <div class="form-full">
-        <button class="btn btn-primary btn-full" id="saveCustomSessionBtn">Save Custom Session</button>
+        <button class="btn btn-primary btn-full" id="saveCustomSessionBtn">Save Visit</button>
       </div>
     </div>
   `);
@@ -1040,7 +1197,7 @@ function openCustomSessionModal() {
     const phone = normalizePhone(document.getElementById("csPhone").value);
     const name = document.getElementById("csName").value.trim();
     const staff = getActiveStaffInCharge();
-    if (!phone || !name) return showToast("Phone and Client Name are required.");
+    if (!phone || !name) return showToast("Phone and Name are required.");
 
     const mode = document.getElementById("csMode").value;
     const space = document.getElementById("csSpace").value;
@@ -1059,37 +1216,35 @@ function openCustomSessionModal() {
 
     if (mode === "ACTIVE") {
       if (!client) {
-        client = {
+        SMStore.upsert("CLIENTS", "clients", "clientId", {
           clientId: phone, name, phone, isStudent, source: "", sourceDetails: "",
           referrerPhone: "", referrerName: "", referralRewardStatus: "NONE", referralRewardType: "",
           visitsCount: 0, accountManager: staff, createdAt: new Date().toISOString(), notes: ""
-        };
-        SMStore.upsert("CLIENTS", "clients", "clientId", client);
+        });
       }
       SMStore.upsert("SESSIONS", "sessions", "sessionId", {
         sessionId: genId("SES"), date, clientId: phone, clientName: name, clientPhone: phone,
-        space, seatNumber: space === "COMMON" ? metaNum : "", groupSize: metaNum,
-        isStudent: isStudent || Boolean(client.isStudent), checkIn: startDt.toISOString(), checkOut: "",
+        space, seatNumber: space === "COMMON" ? (metaNum || pickRandomFreeSeat()) : "", groupSize: metaNum,
+        isStudent: isStudent || Boolean(client?.isStudent), checkIn: startDt.toISOString(), checkOut: "",
         closingSplitApplied: false, billableHours: 0, spaceTotal: 0, drinksJson: "[]", drinksTotal: 0,
         referralRewardApplied: "", discountAmount: 0, discountReason: "", finalTotal: 0,
         paymentMethod: "UNPAID", staffName: staff, status: "ACTIVE"
       });
       closeModal();
       renderAll();
-      return showToast(`Backdated check-in opened for ${name} from ${inT}.`);
+      return showToast(`Backdated check-in opened for ${name}.`);
     }
 
-    // Completed Missed Visit
     let src = client?.source || "";
     if (isFirst) {
       src = document.getElementById("csSource").value;
-      if (!src) return showToast("Select how this first-time client found us.");
+      if (!src) return showToast("Select source for this first-time client.");
     }
 
     const finalTotal = Number(document.getElementById("csTotal").value || 0);
     const discAmt = Math.max(0, csComputedTotal - finalTotal);
     const discReason = document.getElementById("csDiscReason").value.trim();
-    if (discAmt > 0 && !discReason) return showToast("Please provide a discount reason.");
+    if (discAmt > 0 && !discReason) return showToast("Discount reason required.");
 
     const calc = calculateSessionPrice({ space, isStudent, groupSize: metaNum, checkIn: startDt.toISOString() }, endDt);
     const drinksList = [];
@@ -1126,13 +1281,14 @@ function openCustomSessionModal() {
 
     SMStore.upsert("ACCOUNTING", "accounting", "txId", {
       txId: genId("TX"), timestamp: new Date().toISOString(), date, type: "IN",
-      category: `Custom Session (${space})`, amount: finalTotal, method,
-      details: `${name} (${inT}–${outT}) • ${calc.totalHours}h`, linkedClientId: phone, linkedRefId: sesId, staffName: staff
+      category: `Session (${space})`, amount: finalTotal, method,
+      details: `${name} (${inT}–${outT}) • Space ${calc.spaceTotal} + Drinks ${dSum}`,
+      linkedClientId: phone, linkedRefId: sesId, staffName: staff
     });
 
     closeModal();
     renderAll();
-    showToast(`Recorded missed visit: ${finalTotal} EGP (${method}).`);
+    showToast(`Visit saved: ${finalTotal} EGP.`);
   };
 }
 
@@ -1142,24 +1298,29 @@ function openEndSessionModal(sessionId) {
   if (!session) return;
   const client = SMStore.db.clients.find((c) => c.clientId === session.clientId) || {};
 
-  // STRICT RULE: Only ask "How did they find out about us?" on the client's FIRST visit
+  // Strictly ask ONLY on client's 1st visit ever
   const isFirstVisit = Number(client.visitsCount || 0) === 0 && !String(client.source || "").trim();
   const hasReferralReward = client.referralRewardStatus === "PENDING_NEXT_VISIT";
 
+  const existingDrinks = safeParseDrinks(session.drinksJson);
   const drinkCounts = {};
-  DRINK_MENU.forEach((d) => { drinkCounts[d.id] = 0; });
+  DRINK_MENU.forEach((d) => {
+    const found = existingDrinks.find((x) => x.id === d.id);
+    drinkCounts[d.id] = found ? Number(found.qty || 0) : 0;
+  });
+
   const calc = calculateSessionPrice(session, new Date());
 
-  openModal(`Close Tab — ${session.clientName}`, `
+  openModal(`Checkout — ${session.clientName}`, `
     <div>
-      <label class="field-label">1. Did they have anything from the Kitchen?</label>
-      <div class="drinks-grid" style="margin-bottom:14px;">
+      <label class="field-label">1. Kitchen / Drinks on Tab</label>
+      <div class="drinks-grid" style="margin-bottom:12px;">
         ${DRINK_MENU.map((d) => `
           <div class="drink-row">
             <div><strong>${d.nameAr}</strong> <span class="muted-text">(${d.price} EGP)</span></div>
             <div class="stepper">
               <button type="button" class="step-btn" onclick="adjDrink('${d.id}', -1)">-</button>
-              <span id="dq-${d.id}">0</span>
+              <span id="dq-${d.id}">${drinkCounts[d.id]}</span>
               <button type="button" class="step-btn" onclick="adjDrink('${d.id}', 1)">+</button>
             </div>
           </div>
@@ -1167,12 +1328,12 @@ function openEndSessionModal(sessionId) {
       </div>
 
       ${isFirstVisit ? `
-        <div class="form-grid" style="margin-bottom:14px; padding-top:10px; border-top:1px solid var(--pale-sand);">
+        <div class="form-grid" style="margin-bottom:12px; padding-top:8px; border-top:1px solid var(--pale-sand);">
           <div class="form-full">
-            <label class="field-label">2. How did they find out about us? (First Visit Only) *</label>
+            <label class="field-label">2. How did they find us? (First Visit Only) *</label>
             <select id="esSource" class="field-input">
               <option value="">Select source...</option>
-              <option value="Social Media">Social Media (Facebook / Instagram)</option>
+              <option value="Social Media">Social Media</option>
               <option value="Referral">Referral (From a friend)</option>
               <option value="Google Maps">Google Maps</option>
               <option value="Walk-in">Walk-in</option>
@@ -1180,19 +1341,19 @@ function openEndSessionModal(sessionId) {
             </select>
           </div>
           <div id="esOtherWrap" class="form-full hidden">
-            <label class="field-label">Specify Other Source *</label>
-            <input type="text" id="esOtherText" class="field-input" placeholder="e.g. University poster, Telegram..." />
+            <label class="field-label">Specify Other *</label>
+            <input type="text" id="esOtherText" class="field-input" />
           </div>
           <div id="esRefWrap" class="form-full hidden">
-            <label class="field-label">Referrer Name or Phone (Optional)</label>
-            <input type="text" id="esReferrer" class="field-input" placeholder="Optional..." />
+            <label class="field-label">Referrer Name / Phone (Optional)</label>
+            <input type="text" id="esReferrer" class="field-input" />
           </div>
         </div>
       ` : ""}
 
-      <div style="padding:12px; background:var(--ivory); border:1px solid var(--greige); border-radius:8px; margin-bottom:14px;">
-        <div><strong>Time:</strong> ${calc.totalHours} billable hr(s) → <b>${calc.spaceTotal} EGP</b>
-          ${calc.closingSplitApplied ? `<span class="status-chip chip-amber">10 PM New-Day Split Applied</span>` : ""}
+      <div style="padding:10px 12px; background:var(--ivory); border:1px solid var(--greige); border-radius:8px; margin-bottom:12px;">
+        <div><strong>Time:</strong> ${calc.totalHours}h → <b>${calc.spaceTotal} EGP</b>
+          ${calc.closingSplitApplied ? `<span class="status-chip chip-amber">10 PM Split</span>` : ""}
         </div>
         <div id="esDrinksLine"><strong>Drinks:</strong> 0 EGP</div>
         ${hasReferralReward ? `
@@ -1201,13 +1362,13 @@ function openEndSessionModal(sessionId) {
             <select id="esReferralChoice" class="field-input">
               <option value="NONE">Save for later</option>
               <option value="FREE_HOUR">Free 1 Hour (-${session.isStudent ? 30 : 35} EGP)</option>
-              <option value="FREE_DRINK">Free Drink (Deducts 1 Drink)</option>
+              <option value="FREE_DRINK">Free Drink</option>
             </select>
           </div>
         ` : ""}
       </div>
 
-      <div class="form-grid" style="margin-bottom:14px;">
+      <div class="form-grid" style="margin-bottom:12px;">
         <div>
           <label class="field-label">Final Total (EGP) — Edit for Discount</label>
           <input type="number" id="esFinalTotal" class="field-input" value="${calc.spaceTotal}" />
@@ -1226,9 +1387,9 @@ function openEndSessionModal(sessionId) {
             <option value="">Select reason...</option>
             <option value="Student discount">Student discount (Saves student profile)</option>
             <option value="Promo / Loyalty">Promo / Loyalty</option>
-            <option value="Other">Other (write below)</option>
+            <option value="Other">Other</option>
           </select>
-          <input type="text" id="esDiscCustom" class="field-input" placeholder="Explain discount if Other..." />
+          <input type="text" id="esDiscCustom" class="field-input" placeholder="Explain if Other..." />
         </div>
       </div>
 
@@ -1270,10 +1431,11 @@ function openEndSessionModal(sessionId) {
     recomputeTotals();
   };
 
+  recomputeTotals();
+
   if (document.getElementById("esReferralChoice")) {
     document.getElementById("esReferralChoice").addEventListener("change", recomputeTotals);
   }
-
   finalInp.addEventListener("input", () => {
     discWrap.classList.toggle("hidden", Number(finalInp.value) >= baseComputedTotal);
   });
@@ -1293,7 +1455,7 @@ function openEndSessionModal(sessionId) {
 
     if (isFirstVisit) {
       source = document.getElementById("esSource").value;
-      if (!source) return showToast("Please select how this first-time client found us.");
+      if (!source) return showToast("Select how this first-time client found us.");
       if (source === "Other") {
         sourceDetails = document.getElementById("esOtherText").value.trim();
         if (!sourceDetails) return showToast("Enter details for 'Other'.");
@@ -1308,7 +1470,7 @@ function openEndSessionModal(sessionId) {
       const preset = document.getElementById("esDiscPreset").value;
       const custom = document.getElementById("esDiscCustom").value.trim();
       discountReason = preset === "Other" ? custom : (preset || custom);
-      if (!discountReason) return showToast("Please provide a discount reason.");
+      if (!discountReason) return showToast("Discount reason required.");
     }
 
     const drinksList = [];
@@ -1325,12 +1487,8 @@ function openEndSessionModal(sessionId) {
 
     const updatedClient = {
       ...client,
-      clientId: session.clientId,
-      name: session.clientName,
-      phone: session.clientPhone,
-      source,
-      sourceDetails,
-      visitsCount: Number(client.visitsCount || 0) + 1
+      clientId: session.clientId, name: session.clientName, phone: session.clientPhone,
+      source, sourceDetails, visitsCount: Number(client.visitsCount || 0) + 1
     };
     if (discountReason === "Student discount") updatedClient.isStudent = true;
 
@@ -1377,7 +1535,7 @@ function openEndSessionModal(sessionId) {
     SMStore.upsert("ACCOUNTING", "accounting", "txId", {
       txId: genId("TX"), timestamp: new Date().toISOString(), date: todayISO(), type: "IN",
       category: `Session (${session.space})`, amount: finalTotal, method,
-      details: `${session.clientName} • ${calc.totalHours}h + ${drinksTotal} EGP drinks`,
+      details: `${session.clientName} • Space ${calc.spaceTotal} + Kitchen ${drinksTotal}`,
       linkedClientId: session.clientId, linkedRefId: session.sessionId, staffName: staff
     });
 
@@ -1385,27 +1543,32 @@ function openEndSessionModal(sessionId) {
     renderAll();
 
     if (showReferralClosePrompt) {
-      openModal("Tell Client About Referral Reward", `
-        <p style="font-size:15px; line-height:1.6;">
-          Please let <strong>${escHtml(session.clientName)}</strong> know before they leave:<br/><br/>
-          Because they came via a referral, on their <strong>next visit</strong> they get their choice of a <strong>Free 1 Hour OR Free Drink</strong> — and the person who referred them gets one too!
+      openModal("Tell Client About Referral Gift", `
+        <p style="font-size:14.5px; line-height:1.6;">
+          Tell <strong>${escHtml(session.clientName)}</strong> before leaving: on their <strong>next visit</strong> they get a <strong>Free 1 Hour OR Free Drink</strong> (and their referrer gets one too)!
         </p>
-        <button class="btn btn-primary" onclick="closeModal()">Got it</button>
+        <button class="btn btn-primary" onclick="closeModal()">Done</button>
       `);
     } else {
-      showToast(`Tab closed: ${finalTotal} EGP (${method}).`);
+      showToast(`Closed: ${finalTotal} EGP (${method}).`);
     }
   };
 }
 
-/* ---------------- Tab 3: Sales / CRM + Virtual Office Contracts ---------------- */
-function getLeadColorClass(lead) {
-  if (lead.stage !== "ONGOING") return "";
-  const last = new Date(lead.lastContactedAt || lead.createdAt);
-  const hrs = (Date.now() - last.getTime()) / 3600000;
+/* ---------------- Tab 3: Sales / CRM + Linked Contracts ---------------- */
+function getStageColorClass(stage, lastContactedAt, createdAt) {
+  if (stage !== "ONGOING") return "";
+  const hrs = (Date.now() - new Date(lastContactedAt || createdAt).getTime()) / 3600000;
   if (hrs > 48) return "stage-red";
   if (hrs > 24) return "stage-yellow";
   return "stage-green";
+}
+
+function getAllContractsCombined() {
+  const wonIds = new Set(SMStore.db.contracts.map((c) => c.contractId));
+  const drafts = (SMStore.db.draftContracts || []).filter((c) => !wonIds.has(c.contractId));
+  const finalized = SMStore.db.contracts.map((c) => ({ ...c, status: c.status || "WON" }));
+  return [...drafts, ...finalized];
 }
 
 function renderCRM() {
@@ -1413,36 +1576,90 @@ function renderCRM() {
   document.getElementById("crmContentArea").classList.toggle("hidden", isContracts);
   document.getElementById("crmContractsArea").classList.toggle("hidden", !isContracts);
 
+  const q = document.getElementById("crmSearchInput").value.trim();
+
   if (isContracts) {
-    const list = SMStore.db.contracts;
-    document.getElementById("crmContractsArea").innerHTML = list.length === 0
-      ? `<div class="empty-state">No Virtual Office contracts generated yet.</div>`
-      : list.map((c, idx) => `
-          <div class="clean-row">
-            <div>
-              <div class="clean-row-main">${escHtml(c.tradeName)} — ${escHtml(c.repName)} (Office #${escHtml(c.officeNumber)})</div>
-              <div class="clean-row-sub">${escHtml(c.startDate)} → ${escHtml(c.endDate)} • ${escHtml(c.annualRent)} EGP</div>
+    const allC = getAllContractsCombined().filter((c) => !q || fuzzyMatch(q, c.tradeName) || fuzzyMatch(q, c.repName));
+    const listEl = document.getElementById("crmContractsList");
+    const detEl = document.getElementById("crmContractDetail");
+
+    listEl.innerHTML = allC.length === 0
+      ? `<div class="empty-state">No contracts yet.</div>`
+      : allC.map((c) => {
+          const st = c.status || "ONGOING";
+          const colorCls = getStageColorClass(st, c.lastContactedAt || c.createdAt, c.createdAt);
+          const badgeCls = st === "WON" ? "chip-green" : (st === "LOST" ? "chip-red" : "chip-amber");
+          return `
+            <div class="crm-lead-item ${colorCls} ${state.selectedContractId === c.contractId ? "active" : ""}" onclick="selectContract('${escHtml(c.contractId)}')">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <strong>${escHtml(c.tradeName)}</strong>
+                <span class="status-chip ${badgeCls}">${escHtml(st)}</span>
+              </div>
+              <div class="muted-text">${escHtml(c.repName)} • ${escHtml(c.annualRent)} EGP • ${timeAgoText(c.lastContactedAt || c.createdAt)}</div>
             </div>
-            <button class="btn btn-outline btn-sm" onclick="downloadSavedContract(${idx})">Download PDF</button>
-          </div>
-        `).join("");
+          `;
+        }).join("");
+
+    const activeC = allC.find((c) => c.contractId === state.selectedContractId);
+    if (!activeC) {
+      detEl.innerHTML = `<div class="empty-state">Select a contract to manage status, follow up, or download PDF.</div>`;
+      return;
+    }
+
+    const cStatus = activeC.status || "ONGOING";
+    const linkedLead = SMStore.db.crm.find((l) => l.leadId === activeC.linkedLeadId);
+    detEl.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">
+        <div>
+          <span class="tiny-label">VIRTUAL OFFICE CONTRACT • OFFICE #${escHtml(activeC.officeNumber)}</span>
+          <h2 style="margin:4px 0;">${escHtml(activeC.tradeName)}</h2>
+          <div class="muted-text">Rep: <strong>${escHtml(activeC.repName)}</strong> • ${escHtml(activeC.startDate)} → ${escHtml(activeC.endDate)}</div>
+        </div>
+        <span class="status-chip ${cStatus === "WON" ? "chip-green" : (cStatus === "LOST" ? "chip-red" : "chip-amber")}">${escHtml(cStatus)}</span>
+      </div>
+
+      <div style="margin:12px 0; padding:10px 12px; background:var(--ivory); border-radius:8px; font-size:13px;">
+        Annual Rent: <b>${escHtml(activeC.annualRent)} EGP</b> • Services: <b>${escHtml(activeC.servicesFee)} EGP</b> • Deposit: <b>${escHtml(activeC.securityDeposit)} EGP</b><br/>
+        <span class="muted-text">${cStatus === "WON" ? "Recorded in Google Sheet & Accounting" : "Draft only — NOT recorded in Accounting or Contracts Sheet until marked WON"}</span>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin:12px 0;">
+        <button class="btn btn-primary btn-sm" onclick="downloadContractById('${escHtml(activeC.contractId)}')">Download PDF</button>
+        ${linkedLead ? `<button class="btn btn-outline btn-sm" onclick="jumpToLead('${escHtml(linkedLead.leadId)}')">Open Linked CRM Lead</button>` : ""}
+        ${cStatus === "ONGOING" ? `<button class="btn btn-outline btn-sm" onclick="logContractFollowUp('${escHtml(activeC.contractId)}')">+ Log Contact (${activeC.contactCount || 1})</button>` : ""}
+      </div>
+
+      ${cStatus === "ONGOING" ? `
+        <div class="hairline"></div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button class="btn btn-success-soft" onclick="openMarkContractWonModal('${escHtml(activeC.contractId)}')">Mark Won &amp; Record Payment</button>
+          <button class="btn btn-danger-soft" onclick="openMarkContractLostModal('${escHtml(activeC.contractId)}')">Mark Lost</button>
+        </div>
+      ` : ""}
+    `;
     return;
   }
 
-  const q = document.getElementById("crmSearchInput").value.trim();
+  // Standard Leads View (shows status & last contact right on list item without clicking!)
   const leads = SMStore.db.crm.filter((l) => l.stage === state.crmStage && (!q || fuzzyMatch(q, l.name) || String(l.phone).includes(q)));
 
   document.getElementById("crmListPane").innerHTML = leads.length === 0
     ? `<div class="empty-state">No leads in ${escHtml(state.crmStage)}</div>`
-    : leads.map((l) => `
-      <div class="crm-lead-item ${getLeadColorClass(l)} ${state.selectedLeadId === l.leadId ? "active" : ""}" onclick="selectLead('${escHtml(l.leadId)}')">
-        <div style="display:flex; justify-content:space-between;">
-          <strong>${escHtml(l.name)}</strong>
-          <span class="muted-text">${l.contactCount || 0} touch(es)</span>
+    : leads.map((l) => {
+      const colorCls = getStageColorClass(l.stage, l.lastContactedAt, l.createdAt);
+      const lastInfo = l.stage === "ONGOING"
+        ? `${l.lastContactMethod || l.source} (${timeAgoText(l.lastContactedAt || l.createdAt)})`
+        : (l.stage === "WON" ? "Deal Won" : (l.lostReason || "Lost"));
+      return `
+        <div class="crm-lead-item ${colorCls} ${state.selectedLeadId === l.leadId ? "active" : ""}" onclick="selectLead('${escHtml(l.leadId)}')">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong>${escHtml(l.name)}</strong>
+            <span class="status-chip chip-slate">${escHtml(lastInfo)}</span>
+          </div>
+          <div class="muted-text">${escHtml(l.phone || l.leadId)} • ${escHtml(l.serviceInquired)} • ${l.contactCount || 0} touch(es)</div>
         </div>
-        <div class="muted-text">${escHtml(l.phone || l.leadId)} • ${escHtml(l.serviceInquired)}</div>
-      </div>
-    `).join("");
+      `;
+    }).join("");
 
   const activeLead = SMStore.db.crm.find((l) => l.leadId === state.selectedLeadId);
   const det = document.getElementById("crmDetailPane");
@@ -1452,41 +1669,174 @@ function renderCRM() {
   }
 
   const canChooseNoResponse = Number(activeLead.contactCount || 0) >= 3;
+  const linkedContract = getAllContractsCombined().find((c) => c.linkedLeadId === activeLead.leadId);
+
   det.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">
       <div>
         <span class="tiny-label">${escHtml(activeLead.source)} • ${escHtml(activeLead.serviceInquired)}</span>
         <h2 style="margin:4px 0;">${escHtml(activeLead.name)}</h2>
-        <div class="muted-text">Account Manager: <strong>${escHtml(activeLead.accountManager)}</strong> • Contacts: <strong>${activeLead.contactCount || 0}</strong></div>
+        <div class="muted-text">In Charge: <strong>${escHtml(activeLead.accountManager)}</strong> • Touches: <strong>${activeLead.contactCount || 0}</strong> • Last: ${timeAgoText(activeLead.lastContactedAt || activeLead.createdAt)}</div>
       </div>
       <span class="status-chip chip-slate">${escHtml(activeLead.stage)}</span>
     </div>
 
-    <div class="phone-hero-card">${escHtml(activeLead.phone || "No phone yet (" + activeLead.leadId + ")")}</div>
+    <div class="phone-hero-card">${escHtml(activeLead.phone || "No phone (" + activeLead.leadId + ")")}</div>
 
-    <div style="display:flex; gap:8px; flex-wrap:wrap; margin:14px 0;">
-      <button class="btn btn-primary btn-sm" onclick="logFollowUp('${escHtml(activeLead.leadId)}', 'WhatsApp')">+ Log WhatsApp</button>
-      <button class="btn btn-primary btn-sm" onclick="logFollowUp('${escHtml(activeLead.leadId)}', 'Call')">+ Log Call</button>
-      <button class="btn btn-outline btn-sm" onclick="logFollowUp('${escHtml(activeLead.leadId)}', 'In-person')">+ Log Tour/Visit</button>
-      <button class="btn btn-outline btn-sm" onclick="openEditLeadPhone('${escHtml(activeLead.leadId)}')">Add/Edit Phone</button>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin:12px 0;">
+      <button class="btn btn-primary btn-sm" onclick="logFollowUp('${escHtml(activeLead.leadId)}', 'WhatsApp')">+ WhatsApp</button>
+      <button class="btn btn-primary btn-sm" onclick="logFollowUp('${escHtml(activeLead.leadId)}', 'Call')">+ Call</button>
+      <button class="btn btn-outline btn-sm" onclick="logFollowUp('${escHtml(activeLead.leadId)}', 'In-person')">+ Tour/Visit</button>
+      <button class="btn btn-outline btn-sm" onclick="openEditLeadPhone('${escHtml(activeLead.leadId)}')">Edit Phone</button>
     </div>
 
     <div class="hairline"></div>
 
-    <div style="display:flex; gap:10px; flex-wrap:wrap;">
-      <button class="btn btn-success-soft" onclick="markLeadWon('${escHtml(activeLead.leadId)}')">Deal Won</button>
-      <button class="btn btn-danger-soft" onclick="openMarkLostModal('${escHtml(activeLead.leadId)}')">Mark Lost (${canChooseNoResponse ? "3+ reached" : "Need 3 touches for No Response"})</button>
-      ${activeLead.serviceInquired === "Virtual Office" ? `<button class="btn btn-outline" onclick="openVirtualOfficeModal('${escHtml(activeLead.leadId)}')">Generate Contract PDF</button>` : ""}
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn btn-success-soft btn-sm" onclick="markLeadWon('${escHtml(activeLead.leadId)}')">Deal Won</button>
+      <button class="btn btn-danger-soft btn-sm" onclick="openMarkLostModal('${escHtml(activeLead.leadId)}')">Mark Lost (${canChooseNoResponse ? "3+ OK" : "Need 3 touches for No Response"})</button>
+      ${linkedContract
+        ? `<button class="btn btn-outline btn-sm" onclick="jumpToContract('${escHtml(linkedContract.contractId)}')">View Linked Contract (${escHtml(linkedContract.status || "ONGOING")})</button>`
+        : `<button class="btn btn-outline btn-sm" onclick="openVirtualOfficeModal('${escHtml(activeLead.leadId)}')">Create Virtual Office Contract</button>`}
     </div>
   `;
 }
 
-window.downloadSavedContract = (idx) => {
-  const c = SMStore.db.contracts[idx];
+window.jumpToLead = (leadId) => {
+  const lead = SMStore.db.crm.find((l) => l.leadId === leadId);
+  state.crmStage = lead ? lead.stage : "ONGOING";
+  state.selectedLeadId = leadId;
+  document.querySelectorAll("#crmStageTabs .period-chip").forEach((x) => x.classList.toggle("active", x.dataset.stage === state.crmStage));
+  renderCRM();
+};
+
+window.jumpToContract = (contractId) => {
+  state.crmStage = "CONTRACTS";
+  state.selectedContractId = contractId;
+  document.querySelectorAll("#crmStageTabs .period-chip").forEach((x) => x.classList.toggle("active", x.dataset.stage === "CONTRACTS"));
+  renderCRM();
+};
+
+window.selectContract = (id) => { state.selectedContractId = id; renderCRM(); };
+window.selectLead = (id) => { state.selectedLeadId = id; renderCRM(); };
+
+window.downloadContractById = (contractId) => {
+  const c = getAllContractsCombined().find((x) => x.contractId === contractId);
   if (c) SMContractPDF.downloadPdf(c);
 };
 
-window.selectLead = (id) => { state.selectedLeadId = id; renderCRM(); };
+window.logContractFollowUp = (contractId) => {
+  const c = (SMStore.db.draftContracts || []).find((x) => x.contractId === contractId);
+  if (!c) return;
+  c.contactCount = Number(c.contactCount || 1) + 1;
+  c.lastContactedAt = new Date().toISOString();
+  SMStore.upsertLocalOnly("draftContracts", "contractId", c);
+
+  const lead = SMStore.db.crm.find((l) => l.leadId === c.linkedLeadId);
+  if (lead) {
+    SMStore.upsert("CRM", "crm", "leadId", {
+      ...lead,
+      contactCount: c.contactCount,
+      lastContactedAt: c.lastContactedAt,
+      lastContactMethod: "Contract Follow-up",
+      notes: "CONTRACT_JSON:" + JSON.stringify(c)
+    });
+  }
+  renderCRM();
+  showToast("Contract follow-up logged (Turns Green).");
+};
+
+window.openMarkContractWonModal = (contractId) => {
+  const c = getAllContractsCombined().find((x) => x.contractId === contractId);
+  if (!c) return;
+  const totalDue = Number(c.annualRent || 0) + Number(c.servicesFee || 0) + Number(c.securityDeposit || 0);
+
+  openModal(`Mark Contract WON — ${c.tradeName}`, `
+    <p class="muted-text" style="margin-top:0;">Marking this contract as WON will log the payment into Accounting and push the contract to Google Sheets.</p>
+    <div class="form-grid">
+      <div>
+        <label class="field-label">Amount Received (EGP) *</label>
+        <input type="number" id="cwAmt" class="field-input" value="${totalDue}" />
+      </div>
+      <div>
+        <label class="field-label">Payment Method *</label>
+        <select id="cwMethod" class="field-input">
+          <option value="CASH">Cash</option>
+          <option value="INSTAPAY">InstaPay</option>
+          <option value="VODAFONE_CASH">Vodafone Cash</option>
+        </select>
+      </div>
+      <div class="form-full">
+        <button class="btn btn-success-soft btn-full" id="confirmContractWonBtn">Confirm WON &amp; Log to Sheet + Accounting</button>
+      </div>
+    </div>
+  `);
+
+  document.getElementById("confirmContractWonBtn").onclick = () => {
+    const amt = Number(document.getElementById("cwAmt").value || 0);
+    const method = document.getElementById("cwMethod").value;
+    const staff = getActiveStaffInCharge();
+    const wonRec = { ...c, status: "WON" };
+
+    // Remove from local drafts & push to finalized Google Sheet CONTRACTS
+    SMStore.db.draftContracts = (SMStore.db.draftContracts || []).filter((d) => d.contractId !== contractId);
+    SMStore.saveDB();
+    SMStore.upsert("CONTRACTS", "contracts", "contractId", wonRec);
+
+    // Log Money In to Accounting
+    SMStore.upsert("ACCOUNTING", "accounting", "txId", {
+      txId: genId("TX"), timestamp: new Date().toISOString(), date: todayISO(), type: "IN",
+      category: "Virtual Office Contract", amount: amt, method,
+      details: `${c.tradeName} (${c.repName}) — Office #${c.officeNumber}`,
+      linkedClientId: c.clientPhone || c.linkedLeadId || "", linkedRefId: c.contractId, staffName: staff
+    });
+
+    // Update linked CRM lead to WON
+    const lead = SMStore.db.crm.find((l) => l.leadId === c.linkedLeadId);
+    if (lead) {
+      SMStore.upsert("CRM", "crm", "leadId", { ...lead, stage: "WON", notes: `Won Contract ${c.contractId}` });
+    }
+
+    closeModal();
+    renderAll();
+    showToast("Contract marked WON, saved to Google Sheet & Accounting!");
+  };
+};
+
+window.openMarkContractLostModal = (contractId) => {
+  const c = (SMStore.db.draftContracts || []).find((x) => x.contractId === contractId);
+  if (!c) return;
+  const canNoResp = Number(c.contactCount || 1) >= 3;
+  openModal(`Mark Contract LOST — ${c.tradeName}`, `
+    <label class="field-label">Reason *</label>
+    <select id="clReason" class="field-input" style="margin-bottom:10px;">
+      <option value="">Select reason...</option>
+      <option value="NO_RESPONSE" ${!canNoResp ? "disabled" : ""}>No response ${!canNoResp ? "(Locked: requires 3+ contacts)" : ""}</option>
+      <option value="NOT_GOOD_FIT">Not a good fit</option>
+      <option value="OTHER">Other</option>
+    </select>
+    <label class="field-label">Details *</label>
+    <textarea id="clDetails" class="field-input" rows="2"></textarea>
+    <button class="btn btn-danger-soft" style="margin-top:12px;" id="confirmClBtn">Confirm Lost</button>
+  `);
+  document.getElementById("confirmClBtn").onclick = () => {
+    const reason = document.getElementById("clReason").value;
+    const details = document.getElementById("clDetails").value.trim();
+    if (!reason || ((reason === "NOT_GOOD_FIT" || reason === "OTHER") && details.length < 3)) {
+      return showToast("Select reason & provide explanation.");
+    }
+    const lostC = { ...c, status: "LOST", lostReason: reason, lostDetails: details };
+    SMStore.upsertLocalOnly("draftContracts", "contractId", lostC);
+    const lead = SMStore.db.crm.find((l) => l.leadId === c.linkedLeadId);
+    if (lead) {
+      SMStore.upsert("CRM", "crm", "leadId", {
+        ...lead, stage: "LOST", lostReason: reason, lostDetails: details, notes: "CONTRACT_JSON:" + JSON.stringify(lostC)
+      });
+    }
+    closeModal();
+    renderCRM();
+  };
+};
 
 window.logFollowUp = (leadId, method) => {
   const lead = SMStore.db.crm.find((l) => l.leadId === leadId);
@@ -1506,14 +1856,14 @@ window.markLeadWon = (leadId) => {
   if (!lead) return;
   SMStore.upsert("CRM", "crm", "leadId", { ...lead, stage: "WON" });
   renderAll();
-  showToast(`Marked ${lead.name} as WON!`);
+  showToast(`Marked ${lead.name} as WON.`);
 };
 
 window.openEditLeadPhone = (leadId) => {
   const lead = SMStore.db.crm.find((l) => l.leadId === leadId);
-  openModal("Add / Update Phone", `
+  openModal("Edit Phone", `
     <label class="field-label">Phone Number</label>
-    <input type="tel" id="updLeadPhone" class="field-input" value="${escHtml(lead.phone || "")}" placeholder="010..." />
+    <input type="tel" id="updLeadPhone" class="field-input" value="${escHtml(lead.phone || "")}" />
     <button class="btn btn-primary" style="margin-top:12px;" id="saveLeadPhoneBtn">Save</button>
   `);
   document.getElementById("saveLeadPhoneBtn").onclick = () => {
@@ -1529,22 +1879,21 @@ window.openMarkLostModal = (leadId) => {
   const canNoResp = Number(lead.contactCount || 0) >= 3;
   openModal(`Mark Lost — ${lead.name}`, `
     <label class="field-label">Reason *</label>
-    <select id="lostReasonSel" class="field-input" style="margin-bottom:12px;">
+    <select id="lostReasonSel" class="field-input" style="margin-bottom:10px;">
       <option value="">Select reason...</option>
       <option value="NO_RESPONSE" ${!canNoResp ? "disabled" : ""}>No response ${!canNoResp ? "(Locked: requires 3+ contacts)" : ""}</option>
-      <option value="NOT_GOOD_FIT">Not a good fit (Must explain what they needed)</option>
+      <option value="NOT_GOOD_FIT">Not a good fit (Explain what they needed)</option>
       <option value="OTHER">Other (Must write reason)</option>
     </select>
-    <label class="field-label">Details / Explanation *</label>
-    <textarea id="lostDetailsInp" class="field-input" rows="3" placeholder="Explain what they needed or why lost..."></textarea>
+    <label class="field-label">Explanation *</label>
+    <textarea id="lostDetailsInp" class="field-input" rows="3"></textarea>
     <button class="btn btn-danger-soft" style="margin-top:12px;" id="confirmLostBtn">Confirm Lost</button>
   `);
   document.getElementById("confirmLostBtn").onclick = () => {
     const reason = document.getElementById("lostReasonSel").value;
     const details = document.getElementById("lostDetailsInp").value.trim();
-    if (!reason) return showToast("Select a lost reason.");
-    if ((reason === "NOT_GOOD_FIT" || reason === "OTHER") && details.length < 3) {
-      return showToast("Please write details explaining why (mandatory).");
+    if (!reason || ((reason === "NOT_GOOD_FIT" || reason === "OTHER") && details.length < 3)) {
+      return showToast("Reason and explanation are mandatory.");
     }
     SMStore.upsert("CRM", "crm", "leadId", { ...lead, stage: "LOST", lostReason: reason, lostDetails: details });
     closeModal();
@@ -1553,7 +1902,7 @@ window.openMarkLostModal = (leadId) => {
 };
 
 function openNewLeadModal() {
-  openModal("New CRM Prospect / Lead", `
+  openModal("New Lead", `
     <div class="form-grid">
       <div>
         <label class="field-label">Name *</label>
@@ -1564,7 +1913,7 @@ function openNewLeadModal() {
         <input type="tel" id="nlPhone" class="field-input" placeholder="010..." />
       </div>
       <div>
-        <label class="field-label">First Contact Source *</label>
+        <label class="field-label">Source *</label>
         <select id="nlSource" class="field-input">
           <option value="WhatsApp">WhatsApp</option>
           <option value="Instagram">Instagram</option>
@@ -1575,7 +1924,7 @@ function openNewLeadModal() {
         </select>
       </div>
       <div>
-        <label class="field-label">Service Inquired *</label>
+        <label class="field-label">Service *</label>
         <select id="nlService" class="field-input">
           <option value="Common Space">Common Space</option>
           <option value="Private Office">Private Office (8k+ EGP)</option>
@@ -1586,7 +1935,7 @@ function openNewLeadModal() {
         </select>
       </div>
       <div class="form-full">
-        <label class="field-label">Account Manager / Point of Contact *</label>
+        <label class="field-label">Point of Contact *</label>
         <input type="text" id="nlManager" class="field-input" value="${escHtml(getActiveStaffInCharge())}" />
       </div>
       <div class="form-full">
@@ -1598,7 +1947,7 @@ function openNewLeadModal() {
     const name = document.getElementById("nlName").value.trim();
     const phone = normalizePhone(document.getElementById("nlPhone").value);
     const mgr = document.getElementById("nlManager").value.trim();
-    if (!name || !mgr) return showToast("Name and Account Manager are required.");
+    if (!name || !mgr) return showToast("Name and Point of Contact required.");
     const leadId = genId("LEAD");
     SMStore.upsert("CRM", "crm", "leadId", {
       leadId, createdAt: new Date().toISOString(), name, phone, clientId: phone || leadId,
@@ -1622,7 +1971,8 @@ function openVirtualOfficeModal(linkedLeadId = "") {
   nextYear.setFullYear(nextYear.getFullYear() + 1);
   const fmtSlash = (dt) => `${dt.getDate()}/${dt.getMonth() + 1}/${dt.getFullYear()}`;
 
-  openModal("Virtual Office Contract (شركة فكر PDF)", `
+  openModal("New Virtual Office Contract (Linked to CRM)", `
+    <p class="muted-text" style="margin-top:0;">Created as <strong>ONGOING</strong> in CRM until marked <strong>WON</strong> (won contracts push to Google Sheets &amp; Accounting).</p>
     <div class="form-grid">
       <div>
         <label class="field-label">Day (Arabic)</label>
@@ -1634,27 +1984,27 @@ function openVirtualOfficeModal(linkedLeadId = "") {
       </div>
       <div>
         <label class="field-label">Trade Name (الاسم التجاري) *</label>
-        <input type="text" id="voTrade" class="field-input" placeholder="e.g. تكنولوجي للتوريدات" />
+        <input type="text" id="voTrade" class="field-input" />
       </div>
       <div>
         <label class="field-label">Activity (النشاط التجاري) *</label>
-        <input type="text" id="voActivity" class="field-input" placeholder="e.g. التوريدات العمومية" />
+        <input type="text" id="voActivity" class="field-input" />
       </div>
       <div>
         <label class="field-label">Client Rep Name (يمثلها السيد/) *</label>
         <input type="text" id="voRep" class="field-input" value="${escHtml(lead?.name || "")}" />
       </div>
       <div>
+        <label class="field-label">Client Phone (Links to CRM)</label>
+        <input type="tel" id="voPhone" class="field-input" value="${escHtml(lead?.phone || "")}" placeholder="010..." />
+      </div>
+      <div>
         <label class="field-label">National ID / Passport *</label>
-        <input type="text" id="voId" class="field-input" placeholder="14-digit ID or Passport" />
+        <input type="text" id="voId" class="field-input" />
       </div>
       <div>
         <label class="field-label">Office #</label>
         <input type="text" id="voOffice" class="field-input" value="2" />
-      </div>
-      <div>
-        <label class="field-label">Annual Rent (EGP)</label>
-        <input type="number" id="voRent" class="field-input" value="3500" />
       </div>
       <div>
         <label class="field-label">Start Date</label>
@@ -1665,45 +2015,86 @@ function openVirtualOfficeModal(linkedLeadId = "") {
         <input type="text" id="voEnd" class="field-input" value="${fmtSlash(nextYear)}" />
       </div>
       <div>
-        <label class="field-label">Services Fee (EGP)</label>
-        <input type="number" id="voServices" class="field-input" value="0" />
+        <label class="field-label">Annual Rent (EGP)</label>
+        <input type="number" id="voRent" class="field-input" value="3500" />
       </div>
       <div>
-        <label class="field-label">Security Deposit (EGP)</label>
-        <input type="number" id="voDeposit" class="field-input" value="0" />
+        <label class="field-label">Services / Deposit (EGP)</label>
+        <div style="display:flex; gap:6px;">
+          <input type="number" id="voServices" class="field-input" value="0" title="Services" />
+          <input type="number" id="voDeposit" class="field-input" value="0" title="Deposit" />
+        </div>
       </div>
       <div class="form-full">
-        <button class="btn btn-primary btn-full" id="generateVoPdfBtn">Save &amp; Download Ready PDF</button>
+        <button class="btn btn-primary btn-full" id="generateVoPdfBtn">Save Draft to CRM &amp; Download PDF</button>
       </div>
     </div>
   `);
 
   document.getElementById("generateVoPdfBtn").onclick = async () => {
+    const tradeName = document.getElementById("voTrade").value.trim();
+    const repName = document.getElementById("voRep").value.trim();
+    const nationalIdOrPassport = document.getElementById("voId").value.trim();
+    const phone = normalizePhone(document.getElementById("voPhone").value);
+    const staff = getActiveStaffInCharge();
+    if (!tradeName || !repName || !nationalIdOrPassport) {
+      return showToast("Trade Name, Rep Name, and ID/Passport are required.");
+    }
+
+    const contractId = genId("VO");
+    const targetLeadId = linkedLeadId || genId("LEAD");
     const rec = {
-      contractId: genId("VO"), createdAt: new Date().toISOString(),
+      contractId,
+      createdAt: new Date().toISOString(),
+      lastContactedAt: new Date().toISOString(),
+      contactCount: lead ? Number(lead.contactCount || 1) : 1,
+      status: "ONGOING",
       dayNameAr: document.getElementById("voDay").value,
       contractDate: document.getElementById("voDate").value,
       startDate: document.getElementById("voStart").value,
       endDate: document.getElementById("voEnd").value,
       officeNumber: document.getElementById("voOffice").value,
-      tradeName: document.getElementById("voTrade").value.trim(),
+      tradeName,
       commercialActivity: document.getElementById("voActivity").value.trim(),
-      repName: document.getElementById("voRep").value.trim(),
-      nationalIdOrPassport: document.getElementById("voId").value.trim(),
+      officeActivity: document.getElementById("voActivity").value.trim(),
+      repName,
+      clientPhone: phone,
+      nationalIdOrPassport,
       annualRent: document.getElementById("voRent").value,
       servicesFee: document.getElementById("voServices").value,
       securityDeposit: document.getElementById("voDeposit").value,
-      staffName: getActiveStaffInCharge(),
-      linkedLeadId
+      staffName: staff,
+      linkedLeadId: targetLeadId
     };
-    if (!rec.tradeName || !rec.repName || !rec.nationalIdOrPassport) {
-      return showToast("Trade Name, Representative Name, and ID/Passport are required.");
-    }
-    SMStore.upsert("CONTRACTS", "contracts", "contractId", rec);
+
+    // Save locally as ONGOING draft + link on CRM_Leads (NOT sent to Contracts Sheet or Accounting yet!)
+    SMStore.upsertLocalOnly("draftContracts", "contractId", rec);
+
+    const existingLead = SMStore.db.crm.find((l) => l.leadId === targetLeadId);
+    SMStore.upsert("CRM", "crm", "leadId", {
+      ...(existingLead || {}),
+      leadId: targetLeadId,
+      createdAt: existingLead?.createdAt || new Date().toISOString(),
+      name: `${repName} (${tradeName})`,
+      phone: phone || existingLead?.phone || "",
+      clientId: phone || existingLead?.clientId || targetLeadId,
+      source: existingLead?.source || "Walk-in",
+      serviceInquired: "Virtual Office",
+      stage: "ONGOING",
+      contactCount: rec.contactCount,
+      lastContactedAt: new Date().toISOString(),
+      lastContactMethod: "Contract Drafted",
+      lostReason: "",
+      lostDetails: "",
+      accountManager: existingLead?.accountManager || staff,
+      notes: "CONTRACT_JSON:" + JSON.stringify(rec)
+    });
+
+    state.selectedContractId = contractId;
     closeModal();
     await SMContractPDF.downloadPdf(rec);
-    renderCRM();
-    showToast("Contract PDF downloaded & saved!");
+    jumpToContract(contractId);
+    showToast("Contract PDF downloaded & linked as Ongoing in CRM!");
   };
 }
 
@@ -1739,7 +2130,7 @@ function renderCalendar() {
     .sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime));
 
   document.getElementById("upcomingBookingsList").innerHTML = upcoming.length === 0
-    ? `<div class="empty-state">No upcoming reservations.</div>`
+    ? `<div class="empty-state">No upcoming bookings.</div>`
     : upcoming.map((b) => `
       <div class="clean-row">
         <div>
@@ -1759,7 +2150,7 @@ function openNewBookingModal(prefillDate = todayISO()) {
         <select id="bkSpace" class="field-input">
           <option value="MEETING_ROOM">Meeting Room (100/200 hr)</option>
           <option value="CLASSROOM">Classroom (100/200 hr)</option>
-          <option value="AUDITORIUM">Auditorium Full Common (300/hr, 50% Deposit)</option>
+          <option value="AUDITORIUM">Auditorium (300/hr, 50% Deposit)</option>
         </select>
       </div>
       <div>
@@ -1767,11 +2158,11 @@ function openNewBookingModal(prefillDate = todayISO()) {
         <input type="date" id="bkDate" class="field-input" value="${escHtml(prefillDate)}" />
       </div>
       <div>
-        <label class="field-label">Start Time *</label>
+        <label class="field-label">Start *</label>
         <input type="time" id="bkStart" class="field-input" value="14:00" />
       </div>
       <div>
-        <label class="field-label">End Time *</label>
+        <label class="field-label">End *</label>
         <input type="time" id="bkEnd" class="field-input" value="16:00" />
       </div>
       <div>
@@ -1794,16 +2185,16 @@ function openNewBookingModal(prefillDate = todayISO()) {
         <label class="field-label">Deposit Status</label>
         <select id="bkDepositStatus" class="field-input">
           <option value="NONE">No Deposit Paid Yet</option>
-          <option value="PAID">Deposit Received &amp; Confirmed by Employee</option>
+          <option value="PAID">Deposit Received &amp; Confirmed</option>
         </select>
       </div>
-      <div id="bkDepositWrap" class="form-grid form-full hidden" style="padding:12px; background:var(--ivory); border-radius:8px;">
+      <div id="bkDepositWrap" class="form-grid form-full hidden" style="padding:10px; background:var(--ivory); border-radius:8px;">
         <div>
           <label class="field-label">Deposit Amount (EGP) *</label>
           <input type="number" id="bkDepositAmt" class="field-input" value="100" />
         </div>
         <div>
-          <label class="field-label">Deposit Method *</label>
+          <label class="field-label">Method *</label>
           <select id="bkDepositMethod" class="field-input">
             <option value="CASH">Cash</option>
             <option value="INSTAPAY">InstaPay</option>
@@ -1812,15 +2203,15 @@ function openNewBookingModal(prefillDate = todayISO()) {
         </div>
         <div class="form-full" style="display:flex; gap:8px; align-items:center;">
           <input type="checkbox" id="bkDepositConfirm" />
-          <label for="bkDepositConfirm" style="font-weight:700;">I confirm the deposit money was physically/digitally received</label>
+          <label for="bkDepositConfirm" style="font-weight:700; font-size:13px;">Confirm money was received</label>
         </div>
       </div>
       <div class="form-full">
         <label class="field-label">Notes</label>
-        <input type="text" id="bkNotes" class="field-input" placeholder="TV screen, boards, chairs..." />
+        <input type="text" id="bkNotes" class="field-input" />
       </div>
       <div class="form-full">
-        <button class="btn btn-primary btn-full" id="saveBookingBtn">Save Reservation &amp; Sync Calendar</button>
+        <button class="btn btn-primary btn-full" id="saveBookingBtn">Save Reservation</button>
       </div>
     </div>
   `);
@@ -1849,15 +2240,13 @@ function openNewBookingModal(prefillDate = todayISO()) {
     const clientName = document.getElementById("bkName").value.trim();
     const clientPhone = normalizePhone(document.getElementById("bkPhone").value);
     const staff = getActiveStaffInCharge();
-    if (!clientName || !clientPhone) return showToast("Client name and phone are required.");
+    if (!clientName || !clientPhone) return showToast("Name and phone required.");
 
     const hasDep = document.getElementById("bkDepositStatus").value === "PAID";
     let depositPaid = 0;
     let depositMethod = "";
     if (hasDep) {
-      if (!document.getElementById("bkDepositConfirm").checked) {
-        return showToast("Employee confirmation checkbox is required before logging deposit.");
-      }
+      if (!document.getElementById("bkDepositConfirm").checked) return showToast("Confirm money received checkbox.");
       depositPaid = Number(document.getElementById("bkDepositAmt").value || 0);
       depositMethod = document.getElementById("bkDepositMethod").value;
     }
@@ -1885,14 +2274,14 @@ function openNewBookingModal(prefillDate = todayISO()) {
       SMStore.upsert("ACCOUNTING", "accounting", "txId", {
         txId: genId("TX"), timestamp: new Date().toISOString(), date: todayISO(), type: "IN",
         category: "Deposit", amount: depositPaid, method: depositMethod,
-        details: `Deposit for ${booking.space} (${booking.date}) - ${clientName}`,
+        details: `Deposit ${booking.space} (${booking.date}) - ${clientName}`,
         linkedClientId: clientPhone, linkedRefId: booking.bookingId, staffName: staff
       });
     }
 
     closeModal();
     renderAll();
-    showToast("Reservation saved & synced to Google Calendar.");
+    showToast("Reservation saved!");
   };
 }
 
@@ -1955,19 +2344,19 @@ function openTransactionModal(type) {
         </select>
       </div>
       <div class="form-full">
-        <label class="field-label">${type === "IN" ? "Source / Reason *" : "Category (Reason for Withdrawal) *"}</label>
+        <label class="field-label">${type === "IN" ? "Source *" : "Category *"}</label>
         <select id="txCat" class="field-input">${cats}</select>
       </div>
       <div class="form-full">
-        <label class="field-label">More Details (Optional — Mandatory if Other / أخرى)</label>
-        <textarea id="txDetails" class="field-input" rows="2" placeholder="Details..."></textarea>
+        <label class="field-label">Details (Mandatory if Other / أخرى)</label>
+        <textarea id="txDetails" class="field-input" rows="2"></textarea>
       </div>
       <div>
-        <label class="field-label">Link Customer Phone (Optional)</label>
+        <label class="field-label">Customer Phone (Optional)</label>
         <input type="tel" id="txClientPhone" class="field-input" placeholder="010..." />
       </div>
       <div>
-        <label class="field-label">Carried Out By (In Charge) *</label>
+        <label class="field-label">Carried Out By *</label>
         <input type="text" id="txStaff" class="field-input" value="${escHtml(getActiveStaffInCharge())}" />
       </div>
       <div class="form-full">
@@ -1983,10 +2372,8 @@ function openTransactionModal(type) {
     const staff = document.getElementById("txStaff").value.trim();
 
     if (amount <= 0) return showToast("Enter a valid amount.");
-    if ((category === "أخرى" || category === "Other") && !details) {
-      return showToast("Details box is mandatory when 'Other / أخرى' is selected.");
-    }
-    if (!staff) return showToast("Please enter who carried out this transaction.");
+    if ((category === "أخرى" || category === "Other") && !details) return showToast("Details mandatory for Other.");
+    if (!staff) return showToast("Staff name mandatory.");
 
     SMStore.upsert("ACCOUNTING", "accounting", "txId", {
       txId: genId("TX"), timestamp: new Date().toISOString(), date: todayISO(),
@@ -1999,61 +2386,149 @@ function openTransactionModal(type) {
     });
     closeModal();
     renderAll();
-    showToast(`${type} recorded: ${amount} EGP.`);
+    showToast(`${type}: ${amount} EGP recorded.`);
   };
 }
 
-/* ---------------- Notifications & 8-Hour Reservation Reminders ---------------- */
-function renderNotifications() {
-  const today = todayISO();
-  const upcoming = SMStore.db.calendar.filter((b) => b.status !== "CANCELLED" && b.date >= today);
-  const custom = SMStore.db.reminders || [];
-
-  const items = [];
-  upcoming.forEach((b) => {
-    items.push({
-      title: `Upcoming ${b.space}: ${b.clientName}`,
-      sub: `${b.date} at ${b.startTime} (${b.clientPhone}) — Verify to prevent double-booking`
-    });
+/* ---------------- Notifications, 2-Field Reminders & iPhone Popup ---------------- */
+function pushNotification(notifObj) {
+  SMStore.db.reminders = SMStore.db.reminders || [];
+  if (SMStore.db.reminders.some((r) => r.id === notifObj.id)) return;
+  SMStore.db.reminders.unshift({
+    id: notifObj.id,
+    dueAt: notifObj.dueAt || new Date().toISOString(),
+    title: notifObj.title,
+    note: notifObj.note || "",
+    targetTab: notifObj.targetTab || "overview",
+    targetId: notifObj.targetId || "",
+    read: false,
+    dismissed: false,
+    firedPopup: true
   });
-  custom.forEach((r) => items.push({ title: r.title, sub: r.note || "" }));
-
-  const countEl = document.getElementById("notifCount");
-  countEl.textContent = items.length;
-  countEl.classList.toggle("hidden", items.length === 0);
-
-  document.getElementById("notifList").innerHTML = items.length === 0
-    ? `<div class="muted-text">No pending reminders.</div>`
-    : items.map((it) => `<div class="notif-item"><strong>${escHtml(it.title)}</strong><div class="muted-text">${escHtml(it.sub)}</div></div>`).join("");
-
-  const lastAlert = Number(localStorage.getItem("sm_last_8hr_alert") || 0);
-  if (upcoming.length > 0 && Date.now() - lastAlert > 8 * 60 * 60 * 1000) {
-    localStorage.setItem("sm_last_8hr_alert", String(Date.now()));
-    showToast(`Reminder: ${upcoming.length} upcoming reservation(s) in Calendar.`);
-  }
+  SMStore.saveDB();
+  showDynamicBanner(notifObj.title, notifObj.note, () => handleNotificationClick(notifObj.id));
+  renderNotifications();
 }
 
+function handleNotificationClick(notifId) {
+  const list = SMStore.db.reminders || [];
+  const item = list.find((r) => r.id === notifId);
+  if (!item) return;
+  item.read = true;
+  SMStore.saveDB();
+  document.getElementById("notifDropdown").classList.add("hidden");
+
+  if (item.targetTab) switchTab(item.targetTab);
+  if (item.targetTab === "crm" && item.targetId) jumpToLead(item.targetId);
+  renderNotifications();
+}
+
+window.dismissNotification = (e, notifId) => {
+  e.stopPropagation();
+  const list = SMStore.db.reminders || [];
+  const item = list.find((r) => r.id === notifId);
+  if (item) item.dismissed = true;
+  SMStore.saveDB();
+  renderNotifications();
+};
+
+function renderNotifications() {
+  const now = Date.now();
+  const today = todayISO();
+
+  // Ensure upcoming calendar reservations generate an 8-hour recurring alert
+  const upcomingBookings = SMStore.db.calendar.filter((b) => b.status !== "CANCELLED" && b.date >= today);
+  const last8hr = Number(localStorage.getItem("sm_last_8hr_alert") || 0);
+  if (upcomingBookings.length > 0 && now - last8hr > 8 * 60 * 60 * 1000) {
+    localStorage.setItem("sm_last_8hr_alert", String(now));
+    const nextB = upcomingBookings[0];
+    pushNotification({
+      id: `BK-REM-${nextB.bookingId}-${Math.floor(now / (8 * 3600000))}`,
+      title: `Upcoming ${nextB.space}: ${nextB.clientName}`,
+      note: `${nextB.date} at ${nextB.startTime} — Check Calendar to avoid double-booking`,
+      targetTab: "calendar",
+      dueAt: new Date().toISOString()
+    });
+  }
+
+  // Check due custom reminders
+  (SMStore.db.reminders || []).forEach((r) => {
+    if (!r.dismissed && !r.firedPopup && r.dueAt && new Date(r.dueAt).getTime() <= now) {
+      r.firedPopup = true;
+      SMStore.saveDB();
+      showDynamicBanner("Reminder", r.note || r.title, () => handleNotificationClick(r.id));
+    }
+  });
+
+  const visible = (SMStore.db.reminders || []).filter((r) => !r.dismissed && (!r.dueAt || new Date(r.dueAt).getTime() <= now));
+  const unreadCount = visible.filter((r) => !r.read).length;
+
+  const countEl = document.getElementById("notifCount");
+  countEl.textContent = unreadCount;
+  countEl.classList.toggle("hidden", unreadCount === 0);
+
+  document.getElementById("notifList").innerHTML = visible.length === 0
+    ? `<div class="muted-text" style="padding:8px 0;">No notifications.</div>`
+    : visible.map((it) => `
+      <div class="notif-item ${it.read ? "" : "unread"}" onclick="handleNotificationClick('${escHtml(it.id)}')">
+        <div style="min-width:0;">
+          <div>${escHtml(it.title)}</div>
+          ${it.note ? `<div class="muted-text">${escHtml(it.note)}</div>` : ""}
+        </div>
+        <button type="button" class="notif-dismiss" onclick="dismissNotification(event, '${escHtml(it.id)}')" title="Remove">✕</button>
+      </div>
+    `).join("");
+}
+
+/**
+ * Simplified 2-Field Reminder Modal (Date & Time + Note)
+ */
 function openAddReminderModal() {
-  openModal("Add Staff Reminder", `
-    <label class="field-label">Who / What to follow up *</label>
-    <input type="text" id="remTitle" class="field-input" placeholder="e.g. Contact Ahmed about Meeting Room" />
-    <label class="field-label" style="margin-top:10px;">Note</label>
-    <input type="text" id="remNote" class="field-input" placeholder="Optional details..." />
-    <button class="btn btn-primary" style="margin-top:14px;" id="saveRemBtn">Save Reminder</button>
+  document.getElementById("notifDropdown").classList.add("hidden");
+  const d = new Date(Date.now() + 30 * 60000);
+  const localVal = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
+  openModal("New Reminder", `
+    <div class="form-grid">
+      <div class="form-full">
+        <label class="field-label">Date &amp; Time *</label>
+        <input type="datetime-local" id="remDue" class="field-input" value="${localVal}" />
+      </div>
+      <div class="form-full">
+        <label class="field-label">Note *</label>
+        <input type="text" id="remNote" class="field-input" placeholder="e.g. Call Ahmed about Meeting Room..." />
+      </div>
+      <div class="form-full">
+        <button class="btn btn-primary btn-full" id="saveRemBtn">Save Reminder</button>
+      </div>
+    </div>
   `);
   document.getElementById("saveRemBtn").onclick = () => {
-    const title = document.getElementById("remTitle").value.trim();
-    if (!title) return;
-    SMStore.db.reminders.unshift({ id: genId("REM"), title, note: document.getElementById("remNote").value.trim() });
+    const due = document.getElementById("remDue").value;
+    const note = document.getElementById("remNote").value.trim();
+    if (!due || !note) return showToast("Enter Date/Time and Note.");
+    const dueIso = new Date(due).toISOString();
+    SMStore.db.reminders = SMStore.db.reminders || [];
+    SMStore.db.reminders.unshift({
+      id: genId("REM"),
+      dueAt: dueIso,
+      title: `Reminder (${due.replace("T", " ")})`,
+      note,
+      targetTab: state.activeTab,
+      read: false,
+      dismissed: false,
+      firedPopup: false
+    });
     SMStore.saveDB();
     closeModal();
     renderNotifications();
+    showToast("Reminder scheduled.");
   };
 }
 
 function openQuickJumpModal() {
   openModal("Quick Jump (Ctrl + K)", `
-    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
       <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('overview')">Overview</button>
       <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('live')">Live &amp; Activity</button>
       <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('crm')">Sales / CRM</button>
@@ -2061,18 +2536,10 @@ function openQuickJumpModal() {
       <button class="btn btn-outline btn-sm" onclick="closeModal();switchTab('accounting')">Accounting</button>
     </div>
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
-      <button class="btn btn-primary btn-sm" onclick="closeModal();switchTab('live');openCheckInModal()">+ Quick Check-In</button>
+      <button class="btn btn-primary btn-sm" onclick="closeModal();switchTab('live');openCheckInModal()">+ Check-In</button>
       <button class="btn btn-outline btn-sm" onclick="closeModal();openHandoverBriefingModal()">Shift Briefing</button>
     </div>
   `);
-}
-
-function lockApp() {
-  SMStore.lockWorkspace();
-  if (state.syncTimer) clearInterval(state.syncTimer);
-  document.getElementById("appShell").classList.add("hidden");
-  document.getElementById("authPinInput").value = "";
-  document.getElementById("authGate").classList.remove("hidden");
 }
 
 function renderAll() {
@@ -2086,18 +2553,24 @@ function renderAll() {
   SMStore.updateSyncBadge();
 }
 
-/* ---------------- Auth Gate & Boot Sequence ---------------- */
+/* ---------------- Boot & Persistent Auth Restoration ---------------- */
 async function enterWorkspace(staffName) {
   state.currentOperator = staffName;
   document.getElementById("authGate").classList.add("hidden");
   document.getElementById("appShell").classList.remove("hidden");
 
-  await SMStore.pullAll();
+  // Instant zero-lag render from local storage first!
   ensureTodayOpenDay(staffName);
   renderAll();
 
+  // Silent background sync without blocking UI
+  SMStore.pullAll(() => {
+    ensureTodayOpenDay(staffName);
+    renderAll();
+  });
+
   if (state.syncTimer) clearInterval(state.syncTimer);
-  const intervalMs = (window.SM_CONFIG && window.SM_CONFIG.SYNC_INTERVAL_MS) || 18000;
+  const intervalMs = (window.SM_CONFIG && window.SM_CONFIG.SYNC_INTERVAL_MS) || 20000;
   state.syncTimer = setInterval(() => {
     if (SMStore.isUnlocked) {
       SMStore.pullAll(() => {
@@ -2113,6 +2586,12 @@ async function enterWorkspace(staffName) {
 document.addEventListener("DOMContentLoaded", () => {
   applyLanguage(window.currentLang);
   document.getElementById("shiftDatePicker").value = todayISO();
+
+  // Set fallback SVG favicon if logo.png is missing
+  const fav = document.getElementById("dynamicFavicon");
+  const testImg = new Image();
+  testImg.onerror = () => { if (fav) fav.href = window.SM_FALLBACK_LOGO; };
+  testImg.src = "logo.png";
 
   // Auth Gate setup
   const existingUrl = SMStore.getWebAppUrl();
@@ -2143,7 +2622,7 @@ document.addEventListener("DOMContentLoaded", () => {
       errEl.classList.remove("hidden");
       return;
     }
-    await enterWorkspace(res.staff);
+    enterWorkspace(res.staff);
   });
 
   // Navigation & Topbar
@@ -2151,7 +2630,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("staffSwapBtn").onclick = openShiftSwapModal;
   document.getElementById("ovHandoverBtn").onclick = openShiftSwapModal;
   document.getElementById("briefingBtn").onclick = () => openHandoverBriefingModal();
-  document.getElementById("lockAppBtn").onclick = lockApp;
 
   // Overview
   document.querySelectorAll("#overviewPeriods .period-chip").forEach((c) => {
@@ -2223,17 +2701,27 @@ document.addEventListener("DOMContentLoaded", () => {
     renderAccounting();
   };
 
-  // Utilities & Shortcuts
+  // Utilities, Click-Outside Notification Closing & Shortcuts
   document.getElementById("modalCloseBtn").onclick = closeModal;
   document.getElementById("modalBackdrop").addEventListener("click", (e) => {
     if (e.target.id === "modalBackdrop") closeModal();
   });
-  document.getElementById("syncBtn").onclick = () => SMStore.pullAll(() => { renderAll(); showToast("Synced with Google Sheets."); });
+  document.getElementById("syncBtn").onclick = () => SMStore.pullAll(() => { renderAll(); showToast("Synced."); });
   document.getElementById("langToggleBtn").onclick = () => {
     applyLanguage(window.currentLang === "en" ? "ar" : "en");
     renderAll();
   };
-  document.getElementById("notifBtn").onclick = () => document.getElementById("notifDropdown").classList.toggle("hidden");
+  document.getElementById("notifBtn").onclick = (e) => {
+    e.stopPropagation();
+    document.getElementById("notifDropdown").classList.toggle("hidden");
+  };
+  document.addEventListener("click", (e) => {
+    const wrap = document.getElementById("notifWrap");
+    const drop = document.getElementById("notifDropdown");
+    if (wrap && drop && !wrap.contains(e.target)) {
+      drop.classList.add("hidden");
+    }
+  });
   document.getElementById("addReminderBtn").onclick = openAddReminderModal;
   document.getElementById("quickJumpBtn").onclick = openQuickJumpModal;
 
@@ -2243,4 +2731,10 @@ document.addEventListener("DOMContentLoaded", () => {
       openQuickJumpModal();
     }
   });
+
+  // Auto-restore persistent login on same Chrome/device (survives hard refresh!)
+  const restored = SMStore.tryRestoreAuth();
+  if (restored) {
+    enterWorkspace(restored.staff);
+  }
 });
