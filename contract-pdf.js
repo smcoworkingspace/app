@@ -23,7 +23,6 @@ window.SMContractPDF = {
 
     return `
       <div dir="rtl" lang="ar" style="font-family: 'Amiri', 'Cairo', serif; color:#111; line-height:1.75; font-size:13.5px; padding:26px 36px; background:#fff;">
-        <!-- PAGE 1 -->
         <div style="text-align:center; margin-bottom:14px;">
           <div style="font-size:24px; font-weight:700;">شركة فِكر</div>
           <div style="font-size:13px;">لإدارة الأصول العقارية</div>
@@ -68,7 +67,6 @@ window.SMContractPDF = {
         <p style="margin:6px 0;"><b>البند الثالث:</b><br/>
         يبدأ هذا العقد من تاريخ <b>${startDate}</b> وينتهي في (<b>${endDate}</b>).</p>
 
-        <!-- PAGE 2 -->
         <div style="page-break-before: always;"></div>
         <p style="margin:6px 0;">
         يُجدد تلقائياً ما لم يُخطر أحد الطرفين الآخر بعدم الرغبة في التجديد قبل (72) ساعة للعقود الشهرية أو (7) أيام للعقود نصف السنوية.<br/>
@@ -105,7 +103,6 @@ window.SMContractPDF = {
         <p style="margin:6px 0;"><b>البند الثاني عشر:</b><br/>
         يتحمل الطرف الثاني مسؤولية جميع ممتلكاته داخل المكتب، ويجب عليه تأمينها بالشكل المناسب. كما يكون مسؤولاً عن تصرفات موظفيه أو المترددين عليه.</p>
 
-        <!-- PAGE 3 -->
         <div style="page-break-before: always;"></div>
         <p style="margin:6px 0;"><b>البند الثالث عشر:</b><br/>
         يلتزم الطرف الأول بتوفير خدمة إنترنت مستقرة عبر شركات مرخصة، ولا يضمن مستوى معين من الأداء. ويجب على الطرف الثاني اتخاذ الإجراءات الأمنية المناسبة لحماية بياناته.</p>
