@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>S&amp;M Coworking — Operations &amp; CRM</title>
 
+  <!-- Favicon: uses logo.png in repo root (falls back to S&M SVG icon) -->
+  <link id="dynamicFavicon" rel="icon" type="image/png" href="logo.png" />
+
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Archivo:wght@400;500;600;700;800&family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
@@ -16,19 +19,31 @@
 </head>
 <body>
 
+  <!-- iPhone-Style Non-Obstructive Floating Notification Ribbon -->
+  <div id="dynamicBanner" class="dynamic-banner hidden" role="alert">
+    <div class="dynamic-banner-body" id="dynamicBannerClick">
+      <span class="dynamic-dot"></span>
+      <div class="dynamic-text">
+        <strong id="dynamicBannerTitle">Notification</strong>
+        <span id="dynamicBannerSub"></span>
+      </div>
+    </div>
+    <button type="button" class="dynamic-close" id="dynamicBannerClose" aria-label="Dismiss">✕</button>
+  </div>
+
   <!-- ==================== HARD PASSWORD / SHIFT AUTH GATE ==================== -->
   <section id="authGate" class="auth-gate">
     <div class="auth-card">
       <div class="auth-head">
-        <div class="brand-mark large">S&amp;M</div>
+        <img src="logo.png" alt="S&amp;M" class="brand-logo auth-logo" onerror="this.src=window.SM_FALLBACK_LOGO" />
         <div>
-          <span class="tiny-label" data-i18n="brandSub">COWORKING SPACE • MOKATTAM</span>
-          <h1 class="auth-title" data-i18n="authTitle">Operations Access</h1>
+          <span class="tiny-label" data-i18n="brandSub">AL HADABA AL WUSTA • MOKATTAM</span>
+          <h1 class="auth-title" data-i18n="authTitle">Workspace Access</h1>
         </div>
       </div>
 
       <p class="auth-desc" data-i18n="authDesc">
-        Operating day opens at 10:00 AM. Enter your name and workspace passcode to unlock and sync.
+        Opens at 10:00 AM daily. Enter your name and workspace passcode.
       </p>
 
       <form id="authForm" class="auth-form" autocomplete="off">
@@ -38,36 +53,35 @@
         </div>
 
         <div>
-          <label class="field-label" data-i18n="staffNameLabel">STAFF NAME (IN CHARGE)</label>
-          <input type="text" id="authStaffInput" class="field-input" placeholder="Who is opening / taking the shift?" required />
+          <label class="field-label" data-i18n="staffNameLabel">STAFF NAME</label>
+          <input type="text" id="authStaffInput" class="field-input" placeholder="Your name..." required />
         </div>
 
         <div>
-          <label class="field-label" data-i18n="pinLabel">WORKSPACE PASSCODE</label>
+          <label class="field-label" data-i18n="pinLabel">PASSCODE</label>
           <input type="password" id="authPinInput" class="field-input" placeholder="••••" required />
         </div>
 
         <div id="authError" class="auth-error hidden"></div>
 
         <button type="submit" class="btn btn-primary btn-full" id="authSubmitBtn">
-          <span data-i18n="unlockBtn">Unlock &amp; Sync Workspace</span>
+          <span data-i18n="unlockBtn">Enter Workspace</span>
         </button>
 
         <div class="auth-footer">
-          <button type="button" class="link-btn" id="toggleBackendUrlBtn" data-i18n="changeBackendUrl">Configure Backend URL</button>
+          <button type="button" class="link-btn" id="toggleBackendUrlBtn" data-i18n="changeBackendUrl">Backend URL</button>
           <button type="button" class="link-btn" id="authLangBtn">العربية</button>
         </div>
       </form>
     </div>
   </section>
 
-  <!-- ==================== LOCKED APP SHELL (HIDDEN UNTIL AUTHENTICATED) ==================== -->
+  <!-- ==================== WORKSPACE SHELL ==================== -->
   <div id="appShell" class="app-shell hidden">
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand">
-          <div class="brand-mark">S&amp;M</div>
-          <span class="brand-sub" data-i18n="brandSub">COWORKING</span>
+          <img src="logo.png" alt="S&amp;M" class="brand-logo" onerror="this.src=window.SM_FALLBACK_LOGO" />
         </div>
 
         <nav class="nav-tabs" id="mainNav">
@@ -79,23 +93,21 @@
         </nav>
 
         <div class="topbar-actions">
-          <!-- Locked Staff Badge: Click to Swap Shift / Handover -->
           <button class="staff-lock-btn" id="staffSwapBtn" title="Click to swap shift &amp; hand over">
             <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
               <circle cx="12" cy="7" r="4"></circle>
             </svg>
-            <span class="tiny-label inline-lbl" data-i18n="inChargeLabel">IN CHARGE</span>
             <strong id="activeStaffLabel">—</strong>
           </button>
 
-          <button class="sync-badge" id="syncBtn" title="Click to force sync">
+          <button class="sync-badge" id="syncBtn" title="Sync status">
             <span class="sync-dot" id="syncDot"></span>
             <span id="syncText">Synced</span>
           </button>
 
-          <div class="notif-wrap">
-            <button class="icon-btn" id="notifBtn" title="Reminders &amp; Handover Alerts">
+          <div class="notif-wrap" id="notifWrap">
+            <button class="icon-btn" id="notifBtn" title="Reminders &amp; Alerts">
               <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
                 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
@@ -104,8 +116,8 @@
             </button>
             <div class="notif-dropdown hidden" id="notifDropdown">
               <div class="notif-header">
-                <span class="tiny-label" data-i18n="notificationsTitle">REMINDERS &amp; ALERTS</span>
-                <button class="link-btn" id="addReminderBtn" data-i18n="addReminder">+ Add Reminder</button>
+                <span class="tiny-label" data-i18n="notificationsTitle">REMINDERS</span>
+                <button class="link-btn" id="addReminderBtn" data-i18n="addReminder">+ New Reminder</button>
               </div>
               <div id="notifList" class="notif-list"></div>
             </div>
@@ -120,14 +132,8 @@
             </svg>
           </button>
 
-          <button class="icon-btn" id="quickJumpBtn" title="Quick Search (Ctrl+K)">⌘K</button>
-          <button class="icon-btn" id="langToggleBtn" title="Switch Language">AR</button>
-          <button class="icon-btn" id="lockAppBtn" title="Lock Workspace">
-            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-            </svg>
-          </button>
+          <button class="icon-btn" id="quickJumpBtn" title="Quick Jump (Ctrl+K)">⌘K</button>
+          <button class="icon-btn" id="langToggleBtn" title="Language">AR</button>
         </div>
       </div>
     </header>
@@ -137,10 +143,7 @@
       <!-- ==================== TAB 1: OVERVIEW ==================== -->
       <section class="tab-panel active" id="tab-overview">
         <div class="page-header">
-          <div>
-            <h1 class="page-title" data-i18n="overviewTitle">Overview</h1>
-            <p class="page-subtitle" data-i18n="overviewSub">Live pulse across rooms, cash drawer, customer funnel, and shift handovers.</p>
-          </div>
+          <h1 class="page-title" data-i18n="overviewTitle">Overview</h1>
           <div class="page-controls">
             <div class="period-chips" id="overviewPeriods">
               <button class="period-chip active" data-period="today" data-i18n="periodToday">Today</button>
@@ -157,40 +160,35 @@
           </div>
         </div>
 
-        <!-- Operating Day & Shift Handover Bar -->
         <div class="shift-bar">
-          <div class="shift-info">
-            <span class="tiny-label" data-i18n="shiftStatusLabel">OPERATING DAY (OPENS 10:00 AM)</span>
-            <div class="shift-row">
-              <input type="date" id="shiftDatePicker" class="inline-date" />
-              <span id="shiftStatusText" class="status-chip chip-green">Open</span>
-              <span id="shiftTimesText" class="muted-text"></span>
-            </div>
+          <div class="shift-row">
+            <input type="date" id="shiftDatePicker" class="inline-date" />
+            <span id="shiftStatusText" class="status-chip chip-green">Open</span>
+            <span id="shiftTimesText" class="muted-text"></span>
           </div>
           <div class="shift-actions">
             <button class="btn btn-outline btn-sm" id="ovHandoverBtn" data-i18n="swapShiftBtn">Swap Shift</button>
-            <button class="btn btn-outline btn-sm" id="editDayBtn" data-i18n="editDayBtn">Edit Day Log</button>
-            <button class="btn btn-success-soft btn-sm" id="endDayBtn" data-i18n="endDayBtn">End Day &amp; Count Drawer</button>
+            <button class="btn btn-outline btn-sm" id="editDayBtn" data-i18n="editDayBtn">Edit Day</button>
+            <button class="btn btn-success-soft btn-sm" id="endDayBtn" data-i18n="endDayBtn">End Day</button>
           </div>
         </div>
 
         <div class="hairline"></div>
 
-        <!-- Editorial KPI Story -->
         <div class="kpi-grid">
           <div class="kpi-block clickable-kpi" onclick="switchTab('accounting')">
-            <span class="tiny-label" data-i18n="kpiRevenue">TOTAL REVENUE</span>
+            <span class="tiny-label" data-i18n="kpiRevenue">REVENUE</span>
             <div class="giant-num" data-countup="ovRevenue">0</div>
             <span class="kpi-unit">EGP</span>
             <p class="kpi-note" id="ovRevenueSplit">—</p>
           </div>
           <div class="kpi-block clickable-kpi" onclick="switchTab('live')">
-            <span class="tiny-label" data-i18n="kpiCustomers">CUSTOMERS SERVED</span>
+            <span class="tiny-label" data-i18n="kpiCustomers">CUSTOMERS</span>
             <div class="kpi-num" data-countup="ovCustomers">0</div>
             <p class="kpi-note" id="ovActiveNow">—</p>
           </div>
           <div class="kpi-block clickable-kpi" onclick="switchTab('accounting')">
-            <span class="tiny-label" data-i18n="kpiNetCash">DRAWER CASH &amp; NET</span>
+            <span class="tiny-label" data-i18n="kpiNetCash">CASH DRAWER</span>
             <div class="kpi-num" data-countup="ovNet">0</div>
             <span class="kpi-unit">EGP</span>
             <p class="kpi-note" id="ovExpensesNote">—</p>
@@ -205,10 +203,9 @@
 
         <div class="hairline"></div>
 
-        <!-- Funnel Dots on a Line -->
         <div class="section-block">
           <div class="section-head">
-            <span class="tiny-label" data-i18n="funnelTitle">HOW FAR A LEAD TRAVELS</span>
+            <span class="tiny-label" data-i18n="funnelTitle">LEAD FUNNEL</span>
             <span class="muted-text" id="ovLiveOwedBanner"></span>
           </div>
           <div class="funnel-line-wrap" id="overviewFunnel"></div>
@@ -216,14 +213,13 @@
 
         <div class="hairline"></div>
 
-        <!-- Connected Breakdown + Live Unified Stream -->
         <div class="two-col-editorial">
           <div>
-            <span class="tiny-label" data-i18n="spaceBreakdownLabel">REVENUE BY SPACE &amp; CAFETERIA</span>
+            <span class="tiny-label" data-i18n="spaceBreakdownLabel">SPACE &amp; CAFETERIA BREAKDOWN</span>
             <div id="ovSpaceBreakdown" class="clean-list"></div>
           </div>
           <div>
-            <span class="tiny-label" data-i18n="recentActivityLabel">TODAY'S STREAM &amp; SHIFT LOGS</span>
+            <span class="tiny-label" data-i18n="recentActivityLabel">ACTIVITY &amp; LOGINS</span>
             <div id="ovRecentActivity" class="clean-list"></div>
           </div>
         </div>
@@ -232,17 +228,14 @@
       <!-- ==================== TAB 2: LIVE & ACTIVITY ==================== -->
       <section class="tab-panel" id="tab-live">
         <div class="page-header">
-          <div>
-            <h1 class="page-title" data-i18n="liveTitle">Live &amp; Activity</h1>
-            <p class="page-subtitle" data-i18n="liveSub">Explore the interactive 3D space, check clients in, log missed visits, and close tabs.</p>
-          </div>
+          <h1 class="page-title" data-i18n="liveTitle">Live &amp; Activity</h1>
           <div class="page-controls">
             <div class="smart-search-wrap">
               <input type="text" id="liveSearchInput" class="search-input" placeholder="Search phone, last 4 digits, or name..." data-i18n-placeholder="liveSearchPlaceholder" />
               <div class="search-results hidden" id="liveSearchResults"></div>
             </div>
-            <button class="btn btn-outline" id="customSessionBtn" data-i18n="customSessionBtn">+ Custom / Missed Visit</button>
-            <button class="btn btn-primary" id="newCheckInBtn" data-i18n="newClientCheckIn">+ New Check-In</button>
+            <button class="btn btn-outline btn-sm" id="customSessionBtn" data-i18n="customSessionBtn">+ Custom Visit</button>
+            <button class="btn btn-primary btn-sm" id="newCheckInBtn" data-i18n="newClientCheckIn">+ Check-In</button>
           </div>
         </div>
 
@@ -257,7 +250,6 @@
               <div class="map-quick-spaces">
                 <button class="chip-btn" data-fly-space="OVERVIEW" data-i18n="viewAll">Full View</button>
                 <button class="chip-btn" data-fly-space="COMMON" data-i18n="spaceCommon">Common (24)</button>
-                <button class="chip-btn" data-fly-space="UPSTAIRS_STUDY" data-i18n="spaceUpstairs">Upstairs</button>
                 <button class="chip-btn" data-fly-space="MEETING_ROOM" data-i18n="spaceMeeting">Meeting</button>
                 <button class="chip-btn" data-fly-space="CLASSROOM" data-i18n="spaceClassroom">Classroom</button>
                 <button class="chip-btn" data-fly-space="AUDITORIUM" data-i18n="spaceAuditorium">Auditorium</button>
@@ -266,13 +258,27 @@
             <div class="map-3d-wrap">
               <div id="map3dContainer" class="map-3d-box"></div>
               <div id="map3dTooltip" class="map-tooltip hidden"></div>
+              <!-- Floating Navigation HUD (Pan / Elevation / Zoom) -->
+              <div class="map-hud">
+                <button type="button" class="hud-btn" id="hudPanUp" title="Move Forward / Up">▲</button>
+                <div class="hud-mid">
+                  <button type="button" class="hud-btn" id="hudPanLeft" title="Move Left">◀</button>
+                  <button type="button" class="hud-btn" id="hudReset" title="Reset View">●</button>
+                  <button type="button" class="hud-btn" id="hudPanRight" title="Move Right">▶</button>
+                </div>
+                <button type="button" class="hud-btn" id="hudPanDown" title="Move Back / Down">▼</button>
+                <div class="hud-zoom">
+                  <button type="button" class="hud-btn" id="hudZoomIn" title="Zoom In">+</button>
+                  <button type="button" class="hud-btn" id="hudZoomOut" title="Zoom Out">−</button>
+                </div>
+              </div>
             </div>
-            <div class="map-hint" data-i18n="mapHint">Drag to orbit • Scroll to zoom • Click any seat, room, or upstairs loft to check in or close a tab</div>
+            <div class="map-hint" data-i18n="mapHint">Left-drag orbit • Right-drag or arrows to pan anywhere • Click seat/room to check in or update tab</div>
           </div>
 
           <div class="active-column">
             <div class="section-head">
-              <span class="tiny-label" data-i18n="activeSessionsLabel">ACTIVE TABS NOW</span>
+              <span class="tiny-label" data-i18n="activeSessionsLabel">ACTIVE TABS</span>
               <span class="status-chip chip-green" id="activeCountBadge">0 Active</span>
             </div>
             <div id="activeSessionsList" class="active-list"></div>
@@ -283,45 +289,44 @@
       <!-- ==================== TAB 3: SALES / CRM ==================== -->
       <section class="tab-panel" id="tab-crm">
         <div class="page-header">
-          <div>
-            <h1 class="page-title" data-i18n="crmTitle">Sales &amp; CRM</h1>
-            <p class="page-subtitle" data-i18n="crmSub">Track prospects, follow-up stages, won/lost reasons, and Virtual Office PDF contracts.</p>
-          </div>
+          <h1 class="page-title" data-i18n="crmTitle">Sales &amp; CRM</h1>
           <div class="page-controls">
-            <button class="btn btn-outline" id="openVirtualOfficeBtn" data-i18n="virtualOfficeBtn">Virtual Office Contract</button>
-            <button class="btn btn-primary" id="newLeadBtn" data-i18n="newLeadBtn">+ New Lead</button>
+            <button class="btn btn-outline btn-sm" id="openVirtualOfficeBtn" data-i18n="virtualOfficeBtn">New Contract</button>
+            <button class="btn btn-primary btn-sm" id="newLeadBtn" data-i18n="newLeadBtn">+ New Lead</button>
           </div>
         </div>
 
         <div class="crm-filters">
           <div class="period-chips" id="crmStageTabs">
-            <button class="period-chip active" data-stage="ONGOING" data-i18n="stageOngoing">Ongoing Convos</button>
-            <button class="period-chip" data-stage="WON" data-i18n="stageWon">Won Clients</button>
-            <button class="period-chip" data-stage="LOST" data-i18n="stageLost">Lost Clients</button>
-            <button class="period-chip" data-stage="CONTRACTS" data-i18n="stageContracts">Virtual Office Contracts</button>
+            <button class="period-chip active" data-stage="ONGOING" data-i18n="stageOngoing">Ongoing</button>
+            <button class="period-chip" data-stage="WON" data-i18n="stageWon">Won</button>
+            <button class="period-chip" data-stage="LOST" data-i18n="stageLost">Lost</button>
+            <button class="period-chip" data-stage="CONTRACTS" data-i18n="stageContracts">Contracts</button>
           </div>
-          <input type="text" id="crmSearchInput" class="search-input slim" placeholder="Filter leads..." data-i18n-placeholder="crmSearchPlaceholder" />
+          <input type="text" id="crmSearchInput" class="search-input slim" placeholder="Filter..." data-i18n-placeholder="crmSearchPlaceholder" />
         </div>
 
         <div id="crmContentArea" class="crm-two-pane">
           <div class="crm-list-pane" id="crmListPane"></div>
           <div class="crm-detail-pane" id="crmDetailPane">
-            <div class="empty-state" data-i18n="selectLeadHint">Select a lead on the left to log follow-ups, call/WhatsApp, or update stage.</div>
+            <div class="empty-state" data-i18n="selectLeadHint">Select a lead or contract on the left.</div>
           </div>
         </div>
 
-        <div id="crmContractsArea" class="hidden"></div>
+        <div id="crmContractsArea" class="crm-two-pane hidden">
+          <div class="crm-list-pane" id="crmContractsList"></div>
+          <div class="crm-detail-pane" id="crmContractDetail">
+            <div class="empty-state">Select a Virtual Office contract to review, follow up, mark Won/Lost, or download PDF.</div>
+          </div>
+        </div>
       </section>
 
       <!-- ==================== TAB 4: CALENDAR / RESERVATIONS ==================== -->
       <section class="tab-panel" id="tab-calendar">
         <div class="page-header">
-          <div>
-            <h1 class="page-title" data-i18n="calendarTitle">Calendar &amp; Bookings</h1>
-            <p class="page-subtitle" data-i18n="calendarSub">Pre-book Meeting Room, Classroom, or Auditorium synced directly with Google Calendar.</p>
-          </div>
+          <h1 class="page-title" data-i18n="calendarTitle">Calendar</h1>
           <div class="page-controls">
-            <button class="btn btn-primary" id="newBookingBtn" data-i18n="newBookingBtn">+ New Reservation</button>
+            <button class="btn btn-primary btn-sm" id="newBookingBtn" data-i18n="newBookingBtn">+ New Booking</button>
           </div>
         </div>
 
@@ -336,7 +341,7 @@
           </div>
 
           <div class="cal-upcoming-panel">
-            <span class="tiny-label" data-i18n="upcomingBookingsLabel">UPCOMING RESERVATIONS</span>
+            <span class="tiny-label" data-i18n="upcomingBookingsLabel">UPCOMING BOOKINGS</span>
             <div id="upcomingBookingsList" class="clean-list"></div>
           </div>
         </div>
@@ -345,13 +350,10 @@
       <!-- ==================== TAB 5: ACCOUNTING ==================== -->
       <section class="tab-panel" id="tab-accounting">
         <div class="page-header">
-          <div>
-            <h1 class="page-title" data-i18n="accountingTitle">Accounting &amp; Drawer</h1>
-            <p class="page-subtitle" data-i18n="accountingSub">Live balances across Cash Drawer, InstaPay, and Vodafone Cash plus all In &amp; Out logs.</p>
-          </div>
+          <h1 class="page-title" data-i18n="accountingTitle">Accounting</h1>
           <div class="page-controls">
-            <button class="btn btn-success-soft" id="newTxInBtn" data-i18n="newTxInBtn">+ Money In</button>
-            <button class="btn btn-primary" id="newTxOutBtn" data-i18n="newTxOutBtn">- Money Out</button>
+            <button class="btn btn-success-soft btn-sm" id="newTxInBtn" data-i18n="newTxInBtn">+ Money In</button>
+            <button class="btn btn-primary btn-sm" id="newTxOutBtn" data-i18n="newTxOutBtn">- Money Out</button>
           </div>
         </div>
 
@@ -372,7 +374,7 @@
             <span class="kpi-unit">EGP</span>
           </div>
           <div class="kpi-block">
-            <span class="tiny-label" data-i18n="balTotal">COMBINED TOTAL</span>
+            <span class="tiny-label" data-i18n="balTotal">TOTAL</span>
             <div class="kpi-num" id="balTotal">0</div>
             <span class="kpi-unit">EGP</span>
           </div>
@@ -402,7 +404,7 @@
           <table class="clean-table" id="accountingTable">
             <thead>
               <tr>
-                <th data-i18n="colDate">Date &amp; Time</th>
+                <th data-i18n="colDate">Date</th>
                 <th data-i18n="colType">Type</th>
                 <th data-i18n="colCategory">Category</th>
                 <th data-i18n="colMethod">Method</th>
@@ -431,7 +433,7 @@
   </div>
 
   <div class="toast-container" id="toastContainer"></div>
-  <div id="pdfRenderScratchpad" class="pdf-scratchpad"></div>
+  <div id="pdfRenderScratchpad" class="pdf-scratchpad hidden"></div>
 
   <script src="config.js" defer></script>
   <script src="i18n.js" defer></script>
